@@ -1,0 +1,90 @@
+"""Application settings, loaded from environment variables and the .env file.
+
+Every configurable value lives here, so the rest of the code never reads
+environment variables directly. Usage:
+
+    from agentic_rag.config import settings
+    print(settings.chunk_size)
+"""
+
+import os
+from dataclasses import dataclass
+from pathlib import Path
+
+from dotenv import load_dotenv
+
+# Project root: the folder that contains app.py and the .env file.
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+
+# Load the variables of the .env file into the environment.
+# Variables already defined in the environment (e.g. on Hugging Face Spaces) are kept.
+load_dotenv(PROJECT_ROOT / ".env")
+
+# Default values, used when a variable is missing or empty.
+DEFAULT_EMBEDDING_MODEL = "sentence-transformers/all-MiniLM-L6-v2"
+DEFAULT_CHUNK_SIZE = 1000
+DEFAULT_CHUNK_OVERLAP = 150
+DEFAULT_TOP_K = 4
+
+
+@dataclass(frozen=True)
+class Settings:
+    """All configurable values of the application (read-only)."""
+
+    # Hugging Face
+    hf_token: str | None
+    llm_model: str | None
+    embedding_model: str
+
+    # Chunking and retrieval
+    chunk_size: int
+    chunk_overlap: int
+    top_k: int
+
+    # Storage
+    data_dir: Path
+    chroma_dir: Path
+    collection_name: str
+
+
+def _get_str(name: str, default: str | None = None) -> str | None:
+    """Read a text variable; an empty value counts as missing."""
+    value = os.getenv(name, "").strip()
+    return value or default
+
+
+def _get_int(name: str, default: int) -> int:
+    """Read a positive integer variable, or return the default value."""
+    value = _get_str(name)
+    if value is None:
+        return default
+    try:
+        number = int(value)
+    except ValueError as exc:
+        raise ValueError(f"{name} must be an integer, got {value!r}.") from exc
+    if number <= 0:
+        raise ValueError(f"{name} must be greater than 0, got {number}.")
+    return number
+
+
+def load_settings() -> Settings:
+    """Build the settings from the environment and check that they are consistent."""
+    data_dir = PROJECT_ROOT / "data"
+    loaded = Settings(
+        hf_token=_get_str("HF_TOKEN"),
+        llm_model=_get_str("LLM_MODEL"),
+        embedding_model=_get_str("EMBEDDING_MODEL", DEFAULT_EMBEDDING_MODEL),
+        chunk_size=_get_int("CHUNK_SIZE", DEFAULT_CHUNK_SIZE),
+        chunk_overlap=_get_int("CHUNK_OVERLAP", DEFAULT_CHUNK_OVERLAP),
+        top_k=_get_int("TOP_K", DEFAULT_TOP_K),
+        data_dir=data_dir,
+        chroma_dir=data_dir / "chroma",
+        collection_name="documents",
+    )
+    if loaded.chunk_overlap >= loaded.chunk_size:
+        raise ValueError("CHUNK_OVERLAP must be smaller than CHUNK_SIZE.")
+    return loaded
+
+
+# Single shared instance, imported by the rest of the application.
+settings = load_settings()
