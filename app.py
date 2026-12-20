@@ -21,22 +21,34 @@ st.set_page_config(page_title="Agentic RAG Assistant", page_icon=":material/desc
 # Each message is a dict: {"role": "user" or "assistant", "content": text}.
 st.session_state.setdefault("messages", [])
 
+
+def clear_conversation() -> None:
+    """Remove all messages. Runs before the next rerun, when the button is clicked."""
+    st.session_state.messages = []
+
+
+# --- Sidebar: documents -----------------------------------------------------
+
+with st.sidebar:
+    st.header("Documents")
+    uploaded_files = st.file_uploader(
+        "Upload documents",
+        type=SUPPORTED_FILE_TYPES,
+        accept_multiple_files=True,
+        help="Supported formats: PDF, TXT, CSV and Excel (.xlsx).",
+    )
+
+    if uploaded_files:
+        st.caption(f"{len(uploaded_files)} file(s) uploaded:")
+        for file in uploaded_files:
+            st.markdown(f":material/description: {file.name}")
+    else:
+        st.caption("No documents uploaded yet.")
+
+# --- Main area: chat --------------------------------------------------------
+
 st.title("Agentic RAG Assistant")
-st.caption("Upload your documents, then ask questions about their content.")
-
-# --- Document upload --------------------------------------------------------
-
-uploaded_files = st.file_uploader(
-    "Upload documents",
-    type=SUPPORTED_FILE_TYPES,
-    accept_multiple_files=True,
-    help="Supported formats: PDF, TXT, CSV and Excel (.xlsx).",
-)
-
-if uploaded_files:
-    st.caption(f"{len(uploaded_files)} file(s) uploaded.")
-
-# --- Chat -------------------------------------------------------------------
+st.caption("Upload your documents in the sidebar, then ask questions about their content.")
 
 # Redraw the conversation so far.
 for message in st.session_state.messages:
@@ -53,3 +65,16 @@ if question := st.chat_input("Ask a question about your documents"):
     with st.chat_message("assistant"):
         st.markdown(answer)
     st.session_state.messages.append({"role": "assistant", "content": answer})
+
+# --- Sidebar: conversation controls -----------------------------------------
+
+# Drawn last, so the button knows whether this run added the first message.
+with st.sidebar:
+    st.divider()
+    st.button(
+        "Clear conversation",
+        icon=":material/delete_sweep:",
+        width="stretch",
+        on_click=clear_conversation,
+        disabled=not st.session_state.messages,
+    )
