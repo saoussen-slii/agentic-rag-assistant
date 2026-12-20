@@ -24,6 +24,3 @@ langchain-chroma==1.2.0
 
 # Agents
 langgraph==1.3.5
-
-# Tests
-pytest==9.2.0

@@ -1,0 +1,11 @@
+# Development tools: needed to work on the project, not to run it.
+# Install with: pip install -r requirements-dev.txt
+
+# Everything the application needs
+-r requirements.txt
+
+# Tests
+pytest==9.2.0
+
+# Linter and formatter
+ruff==0.17.8
