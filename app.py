@@ -9,7 +9,17 @@ import streamlit as st
 # File types accepted by the uploader (without the leading dot).
 SUPPORTED_FILE_TYPES = ["pdf", "txt", "csv", "xlsx"]
 
-st.set_page_config(page_title="Agentic RAG Assistant", page_icon="📄")
+# Temporary answer, replaced by the RAG pipeline in a later step.
+PLACEHOLDER_ANSWER = "I am still under construction. Soon I will answer from your documents."
+
+st.set_page_config(page_title="Agentic RAG Assistant", page_icon=":material/description:")
+
+# --- Session state ----------------------------------------------------------
+
+# Streamlit reruns this whole script on every interaction, so normal variables
+# are reset each time. The conversation is kept in st.session_state instead.
+# Each message is a dict: {"role": "user" or "assistant", "content": text}.
+st.session_state.setdefault("messages", [])
 
 st.title("Agentic RAG Assistant")
 st.caption("Upload your documents, then ask questions about their content.")
@@ -24,12 +34,22 @@ uploaded_files = st.file_uploader(
 )
 
 if uploaded_files:
-    st.write(f"{len(uploaded_files)} file(s) uploaded.")
+    st.caption(f"{len(uploaded_files)} file(s) uploaded.")
 
-# --- Question input ---------------------------------------------------------
+# --- Chat -------------------------------------------------------------------
 
-question = st.chat_input("Ask a question about your documents")
+# Redraw the conversation so far.
+for message in st.session_state.messages:
+    with st.chat_message(message["role"]):
+        st.markdown(message["content"])
 
-if question:
+# Handle a new question.
+if question := st.chat_input("Ask a question about your documents"):
+    st.session_state.messages.append({"role": "user", "content": question})
     with st.chat_message("user"):
-        st.write(question)
+        st.markdown(question)
+
+    answer = PLACEHOLDER_ANSWER
+    with st.chat_message("assistant"):
+        st.markdown(answer)
+    st.session_state.messages.append({"role": "assistant", "content": answer})
