@@ -7,11 +7,15 @@ returns a list of Document objects:
     Document(page_content="text...", metadata={"source": "policy.pdf", "page": 3})
 
 The metadata is kept through the whole pipeline, so answers can cite their source.
+
+Use load_document() as the single entry point: it picks the right loader.
 """
 
 import csv
 import zipfile
+from collections.abc import Callable
 from io import BytesIO, StringIO
+from pathlib import PurePosixPath
 
 import pandas as pd
 from langchain_core.documents import Document
@@ -132,6 +136,50 @@ def load_excel(data: bytes, source: str) -> list[Document]:
     if not documents:
         raise DocumentLoadError(f"{source}: the file has no data rows.")
     return documents
+
+
+# --- Entry point ------------------------------------------------------------
+
+# Which loader reads which file extension.
+LOADERS: dict[str, Callable[[bytes, str], list[Document]]] = {
+    ".pdf": load_pdf,
+    ".txt": load_txt,
+    ".csv": load_csv,
+    ".xlsx": load_excel,
+}
+
+# Supported extensions without the leading dot, e.g. for the upload widget.
+SUPPORTED_EXTENSIONS = [extension.lstrip(".") for extension in LOADERS]
+
+
+def load_document(data: bytes, filename: str) -> list[Document]:
+    """Load any supported file, choosing the loader from the file extension.
+
+    This is the function the rest of the application should call.
+
+    Args:
+        data: Raw content of the file.
+        filename: Name of the uploaded file, e.g. "report.PDF".
+
+    Raises:
+        DocumentLoadError: If the file type is not supported, the file is empty,
+            or the matching loader cannot read it.
+    """
+    # Keep only the file name, never a folder path sent by the browser.
+    # Backslashes are converted first so this works the same on Windows and Linux.
+    source = PurePosixPath(filename.replace("\\", "/")).name
+    extension = PurePosixPath(source).suffix.lower()
+
+    loader = LOADERS.get(extension)
+    if loader is None:
+        supported = ", ".join(LOADERS)
+        raise DocumentLoadError(
+            f"{source}: unsupported file type '{extension or 'none'}'. Supported: {supported}."
+        )
+    if not data:
+        raise DocumentLoadError(f"{source}: the file is empty.")
+
+    return loader(data, source)
 
 
 # --- Helpers ----------------------------------------------------------------
