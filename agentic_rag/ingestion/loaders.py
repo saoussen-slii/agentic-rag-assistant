@@ -9,8 +9,11 @@ returns a list of Document objects:
 The metadata is kept through the whole pipeline, so answers can cite their source.
 """
 
-from io import BytesIO
+import csv
+import zipfile
+from io import BytesIO, StringIO
 
+import pandas as pd
 from langchain_core.documents import Document
 from pypdf import PdfReader
 from pypdf.errors import PyPdfError
@@ -18,6 +21,9 @@ from pypdf.errors import PyPdfError
 # Text encodings tried in order: UTF-8 (with or without BOM), then the
 # Windows Western European encoding used by older Windows tools.
 TEXT_ENCODINGS = ["utf-8-sig", "cp1252"]
+
+# Separators accepted in CSV files: comma, semicolon (European Excel), tab, pipe.
+CSV_SEPARATORS = ",;\t|"
 
 
 class DocumentLoadError(Exception):
@@ -76,7 +82,64 @@ def load_txt(data: bytes, source: str) -> list[Document]:
         DocumentLoadError: If the file is binary, uses an unknown encoding,
             or is empty.
     """
-    # A NUL byte never appears in real text: the file is binary (renamed to .txt).
+    text = _decode_text(data, source)
+    return [Document(page_content=text, metadata={"source": source})]
+
+
+def load_csv(data: bytes, source: str) -> list[Document]:
+    """Read a CSV file, one Document per row.
+
+    The separator (comma, semicolon, tab or pipe) is detected automatically.
+
+    Args:
+        data: Raw content of the CSV file.
+        source: File name, stored in the metadata of each Document.
+
+    Raises:
+        DocumentLoadError: If the file cannot be parsed or has no data rows.
+    """
+    text = _decode_text(data, source)
+    try:
+        table = pd.read_csv(StringIO(text), sep=_detect_separator(text))
+    except (pd.errors.ParserError, pd.errors.EmptyDataError) as exc:
+        raise DocumentLoadError(f"{source}: the file is not a valid CSV file.") from exc
+
+    documents = _table_to_documents(table, {"source": source})
+    if not documents:
+        raise DocumentLoadError(f"{source}: the file has no data rows.")
+    return documents
+
+
+def load_excel(data: bytes, source: str) -> list[Document]:
+    """Read an Excel file (.xlsx), one Document per row, for every sheet.
+
+    Args:
+        data: Raw content of the Excel file.
+        source: File name, stored in the metadata of each Document.
+
+    Raises:
+        DocumentLoadError: If the file is not a valid .xlsx file or has no data rows.
+    """
+    try:
+        # sheet_name=None reads every sheet: {sheet name: table}.
+        sheets = pd.read_excel(BytesIO(data), sheet_name=None, engine="openpyxl")
+    except (ValueError, KeyError, OSError, zipfile.BadZipFile) as exc:
+        raise DocumentLoadError(f"{source}: the file is not a valid Excel (.xlsx) file.") from exc
+
+    documents = []
+    for sheet_name, table in sheets.items():
+        documents.extend(_table_to_documents(table, {"source": source, "sheet": sheet_name}))
+    if not documents:
+        raise DocumentLoadError(f"{source}: the file has no data rows.")
+    return documents
+
+
+# --- Helpers ----------------------------------------------------------------
+
+
+def _decode_text(data: bytes, source: str) -> str:
+    """Turn raw bytes into text, trying each encoding of TEXT_ENCODINGS in order."""
+    # A NUL byte never appears in real text: the file is binary (renamed).
     if b"\x00" in data:
         raise DocumentLoadError(f"{source}: the file is not a text file.")
 
@@ -92,4 +155,50 @@ def load_txt(data: bytes, source: str) -> list[Document]:
 
     if not text:
         raise DocumentLoadError(f"{source}: the file is empty.")
-    return [Document(page_content=text, metadata={"source": source})]
+    return text
+
+
+def _detect_separator(text: str) -> str:
+    """Guess the CSV separator from the first lines, among the usual ones.
+
+    Falls back to a comma, for example when the file has a single column.
+    """
+    sample = "\n".join(text.splitlines()[:20])
+    try:
+        return csv.Sniffer().sniff(sample, delimiters=CSV_SEPARATORS).delimiter
+    except csv.Error:
+        return ","
+
+
+def _table_to_documents(table: pd.DataFrame, metadata: dict) -> list[Document]:
+    """Turn each row of a table into a readable sentence, one Document per row.
+
+    Example: "Region: West | Year: 2024 | Sales: 1200"
+    """
+    # Drop fully empty rows and columns, and use the best type for each column
+    # (so 1200 stays "1200" instead of becoming "1200.0").
+    table = table.dropna(how="all").dropna(axis=1, how="all").convert_dtypes()
+
+    documents = []
+    for index, row in table.iterrows():
+        cells = [
+            f"{str(column).strip()}: {_format_value(value)}"
+            for column, value in row.items()
+            if not pd.isna(value)
+        ]
+        documents.append(
+            Document(
+                page_content=" | ".join(cells),
+                # +2: row 1 is the header, and pandas counts from 0.
+                # This matches the row number shown in Excel.
+                metadata={**metadata, "row": int(index) + 2},
+            )
+        )
+    return documents
+
+
+def _format_value(value: object) -> str:
+    """Format a cell value for display; dates without a time are shown as dates only."""
+    if isinstance(value, pd.Timestamp) and value == value.normalize():
+        return value.date().isoformat()
+    return str(value).strip()
