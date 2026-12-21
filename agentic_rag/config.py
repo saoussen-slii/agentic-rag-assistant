@@ -41,11 +41,6 @@ class Settings:
     chunk_overlap: int
     top_k: int
 
-    # Storage
-    data_dir: Path
-    chroma_dir: Path
-    collection_name: str
-
 
 def _get_str(name: str, default: str | None = None) -> str | None:
     """Read a text variable; an empty value counts as missing."""
@@ -69,7 +64,6 @@ def _get_int(name: str, default: int) -> int:
 
 def load_settings() -> Settings:
     """Build the settings from the environment and check that they are consistent."""
-    data_dir = PROJECT_ROOT / "data"
     loaded = Settings(
         hf_token=_get_str("HF_TOKEN"),
         llm_model=_get_str("LLM_MODEL"),
@@ -77,9 +71,6 @@ def load_settings() -> Settings:
         chunk_size=_get_int("CHUNK_SIZE", DEFAULT_CHUNK_SIZE),
         chunk_overlap=_get_int("CHUNK_OVERLAP", DEFAULT_CHUNK_OVERLAP),
         top_k=_get_int("TOP_K", DEFAULT_TOP_K),
-        data_dir=data_dir,
-        chroma_dir=data_dir / "chroma",
-        collection_name="documents",
     )
     if loaded.chunk_overlap >= loaded.chunk_size:
         raise ValueError("CHUNK_OVERLAP must be smaller than CHUNK_SIZE.")
