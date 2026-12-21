@@ -21,6 +21,7 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 load_dotenv(PROJECT_ROOT / ".env")
 
 # Default values, used when a variable is missing or empty.
+DEFAULT_LLM_MODEL = "Qwen/Qwen2.5-1.5B-Instruct"
 DEFAULT_EMBEDDING_MODEL = "sentence-transformers/all-MiniLM-L6-v2"
 DEFAULT_CHUNK_SIZE = 1000
 DEFAULT_CHUNK_OVERLAP = 150
@@ -33,7 +34,7 @@ class Settings:
 
     # Hugging Face
     hf_token: str | None
-    llm_model: str | None
+    llm_model: str
     embedding_model: str
 
     # Chunking and retrieval
@@ -66,7 +67,7 @@ def load_settings() -> Settings:
     """Build the settings from the environment and check that they are consistent."""
     loaded = Settings(
         hf_token=_get_str("HF_TOKEN"),
-        llm_model=_get_str("LLM_MODEL"),
+        llm_model=_get_str("LLM_MODEL", DEFAULT_LLM_MODEL),
         embedding_model=_get_str("EMBEDDING_MODEL", DEFAULT_EMBEDDING_MODEL),
         chunk_size=_get_int("CHUNK_SIZE", DEFAULT_CHUNK_SIZE),
         chunk_overlap=_get_int("CHUNK_OVERLAP", DEFAULT_CHUNK_OVERLAP),
