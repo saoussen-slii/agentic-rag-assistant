@@ -21,6 +21,8 @@ class AgentState(TypedDict, total=False):
 
     # Planner: "documents" (search them) or "chat" (reply directly).
     route: str
+    # Planner: whether the table statistics tool should run.
+    use_tables: bool
 
     # Retriever: (chunk, relevance score) pairs, best first.
     passages: list[tuple[Document, float]]

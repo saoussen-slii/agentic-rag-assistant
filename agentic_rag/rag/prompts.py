@@ -32,6 +32,8 @@ RAG_PROMPT = ChatPromptTemplate.from_messages([("system", SYSTEM_PROMPT), ("huma
 def format_source(metadata: dict) -> str:
     """Readable location of a chunk, e.g. "hr.pdf, page 3" or "sales.xlsx, sheet Q1, row 2"."""
     parts = [metadata["source"]]
+    if "tool" in metadata:
+        parts.append(f"{metadata['tool']} (computed)")
     if "page" in metadata:
         parts.append(f"page {metadata['page']}")
     if "sheet" in metadata:
