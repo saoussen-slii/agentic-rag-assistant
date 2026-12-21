@@ -1,0 +1,10 @@
+# Store every text file with Unix line endings (LF) and check it out the same way
+# on every system (Windows, macOS, Linux). Keeps diffs clean across editors.
+* text=auto eol=lf
+
+# Binary files: never convert or diff them as text.
+*.pdf binary
+*.xlsx binary
+*.png binary
+*.jpg binary
+*.ico binary
