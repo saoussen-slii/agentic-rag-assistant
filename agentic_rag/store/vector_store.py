@@ -17,6 +17,7 @@ from langchain_chroma import Chroma
 from langchain_core.documents import Document
 from langchain_core.embeddings import Embeddings
 
+from agentic_rag.config import settings
 from agentic_rag.store.embeddings import get_embeddings
 
 
@@ -79,6 +80,25 @@ def remove_source(store: Chroma, source: str) -> int:
     if ids:
         store.delete(ids=ids)
     return len(ids)
+
+
+def search(store: Chroma, query: str, k: int | None = None) -> list[tuple[Document, float]]:
+    """Find the chunks closest in meaning to a question.
+
+    Args:
+        store: The session's vector store.
+        query: The user's question.
+        k: Number of chunks to return. Defaults to settings.top_k.
+
+    Returns:
+        (chunk, score) pairs, best first. The score is a cosine similarity
+        between 0 and 1: the higher, the closer the chunk is to the question.
+        An empty list if the question is blank or the store is empty.
+    """
+    query = query.strip()
+    if not query:
+        return []
+    return store.similarity_search_with_relevance_scores(query, k=k or settings.top_k)
 
 
 def indexed_sources(store: Chroma) -> set[str]:
