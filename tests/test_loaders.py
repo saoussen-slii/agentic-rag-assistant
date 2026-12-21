@@ -13,6 +13,7 @@ from agentic_rag.ingestion.loaders import (
     load_document,
     load_excel,
     load_pdf,
+    load_tables,
     load_txt,
 )
 
@@ -219,3 +220,26 @@ def test_dispatcher_rejects_unsupported_files(filename):
 def test_dispatcher_rejects_empty_files():
     with pytest.raises(DocumentLoadError, match="empty"):
         load_document(b"", "empty.pdf")
+
+
+# --- Tables (for the table statistics tool) ---------------------------------
+
+
+def test_load_tables_reads_a_csv_as_one_clean_table():
+    tables = load_tables(b"Region; Sales \nWest;1200\n;\nEast;950\n", "sales.csv")
+
+    table = tables["sales.csv"]
+    assert list(table.columns) == ["Region", "Sales"]  # header spaces removed
+    assert table["Sales"].tolist() == [1200, 950]  # empty row dropped
+
+
+def test_load_tables_reads_every_excel_sheet(make_excel):
+    excel = make_excel({"Q1": pd.DataFrame({"A": [1]}), "Q2": pd.DataFrame({"B": [2]})})
+
+    tables = load_tables(excel, "book.xlsx")
+
+    assert list(tables) == ["book.xlsx, sheet Q1", "book.xlsx, sheet Q2"]
+
+
+def test_load_tables_returns_nothing_for_text_files():
+    assert load_tables(b"Hello", "notes.txt") == {}

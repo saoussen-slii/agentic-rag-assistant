@@ -6,14 +6,20 @@ Run locally with:
 
 import hashlib
 
+import pandas as pd
 import streamlit as st
 from langchain_chroma import Chroma
 from langchain_core.documents import Document
 
+from agentic_rag.agents.workflow import run_workflow
 from agentic_rag.ingestion.chunker import split_documents
-from agentic_rag.ingestion.loaders import SUPPORTED_EXTENSIONS, DocumentLoadError, load_document
+from agentic_rag.ingestion.loaders import (
+    SUPPORTED_EXTENSIONS,
+    DocumentLoadError,
+    load_document,
+    load_tables,
+)
 from agentic_rag.rag.llm import get_llm
-from agentic_rag.rag.pipeline import answer_question
 from agentic_rag.rag.prompts import format_source
 from agentic_rag.store.vector_store import create_vector_store, index_chunks, remove_source
 
@@ -24,10 +30,13 @@ st.set_page_config(page_title="Agentic RAG Assistant", page_icon=":material/desc
 # Streamlit reruns this whole script on every interaction, so normal variables
 # are reset each time. Values that must survive reruns live in st.session_state.
 # messages: the conversation, each message is {"role": ..., "content": text}.
-# Assistant messages also have "sources": the passages the answer was written from.
+# Assistant messages also have "sources" (the passages the answer was written from)
+# and "steps" (what each agent did).
 st.session_state.setdefault("messages", [])
 # indexed_files: name -> content fingerprint of each file in the vector store.
 st.session_state.setdefault("indexed_files", {})
+# tables: file name -> {table name: table}, for the agents' table statistics tool.
+st.session_state.setdefault("tables", {})
 
 
 def clear_conversation() -> None:
@@ -47,20 +56,24 @@ def get_vector_store() -> Chroma:
 
 
 @st.cache_data(max_entries=100, show_spinner="Reading document...")
-def ingest_file(data: bytes, filename: str) -> tuple[list[Document], list[Document]]:
-    """Load a file and split it into chunks.
+def ingest_file(
+    data: bytes, filename: str
+) -> tuple[list[Document], list[Document], dict[str, pd.DataFrame]]:
+    """Load a file, split it into chunks and read its tables (CSV and Excel).
 
     Cached: Streamlit reruns the script on every interaction, but a file with the
     same name and content is only processed once.
 
     Returns:
-        The loaded documents (pages, rows...) and their chunks.
+        The loaded documents (pages, rows...), their chunks and the file's tables.
     """
     documents = load_document(data, filename)
-    return documents, split_documents(documents)
+    return documents, split_documents(documents), load_tables(data, filename)
 
 
-def sync_file(name: str, data: bytes, chunks: list[Document]) -> None:
+def sync_file(
+    name: str, data: bytes, chunks: list[Document], tables: dict[str, pd.DataFrame]
+) -> None:
     """Make sure the vector store holds the current version of a file.
 
     New file: its chunks are indexed. Same file again: nothing to do.
@@ -74,6 +87,7 @@ def sync_file(name: str, data: bytes, chunks: list[Document]) -> None:
     with st.spinner(f"Indexing {name}..."):
         index_chunks(store, chunks)
     st.session_state.indexed_files[name] = fingerprint
+    st.session_state.tables[name] = tables
 
 
 def remove_missing_files(current_names: set[str]) -> None:
@@ -82,6 +96,7 @@ def remove_missing_files(current_names: set[str]) -> None:
         if name not in current_names:
             remove_source(get_vector_store(), name)
             del st.session_state.indexed_files[name]
+            st.session_state.tables.pop(name, None)
 
 
 def describe_parts(documents: list[Document]) -> str:
@@ -98,11 +113,11 @@ def describe_parts(documents: list[Document]) -> str:
 
 
 def generate_answer(question: str) -> dict:
-    """Answer a question with the RAG pipeline.
+    """Answer a question with the agent workflow.
 
     Returns:
-        An assistant message: {"role", "content", "sources"}. Each source is a
-        dict with the passage number, location, text and relevance score, so the
+        An assistant message: {"role", "content", "sources", "steps"}. Each source
+        is a dict with the passage number, location, text and score, so the
         message can be redrawn after a rerun.
     """
     if not st.session_state.indexed_files:
@@ -110,13 +125,21 @@ def generate_answer(question: str) -> dict:
             "role": "assistant",
             "content": "Please upload at least one document in the sidebar first.",
             "sources": [],
+            "steps": [],
         }
 
     # The model is loaded once for the whole application (about 15 s the first time).
     with st.spinner("Loading the language model (first question only)..."):
         llm = get_llm()
-    with st.spinner("Searching your documents and writing the answer..."):
-        result = answer_question(get_vector_store(), question, llm=llm)
+    # All the tables of all the files, e.g. {"sales.csv": ..., "book.xlsx, sheet Q1": ...}.
+    tables = {
+        name: table
+        for file_tables in st.session_state.tables.values()
+        for name, table in file_tables.items()
+    }
+    with st.spinner("The agents are planning, searching and writing the answer..."):
+        state = run_workflow(get_vector_store(), question, llm=llm, tables=tables)
+    result = state["answer"]
 
     sources = [
         {
@@ -124,10 +147,16 @@ def generate_answer(question: str) -> dict:
             "location": format_source(result.passages[number - 1][0].metadata),
             "text": result.passages[number - 1][0].page_content,
             "score": result.passages[number - 1][1],
+            "computed": "tool" in result.passages[number - 1][0].metadata,
         }
         for number in result.cited
     ]
-    return {"role": "assistant", "content": result.text, "sources": sources}
+    return {
+        "role": "assistant",
+        "content": result.text,
+        "sources": sources,
+        "steps": state["steps"],
+    }
 
 
 def show_sources(sources: list[dict]) -> None:
@@ -140,8 +169,20 @@ def show_sources(sources: list[dict]) -> None:
     with st.expander("Show passages", icon=":material/format_quote:"):
         for source in sources:
             st.markdown(f"**[{source['number']}] {source['location']}**")
-            st.caption(f"Relevance {source['score']:.2f}")
+            if source.get("computed"):
+                st.caption("Computed exactly with pandas")
+            else:
+                st.caption(f"Relevance {source['score']:.2f}")
             st.text(source["text"])
+
+
+def show_steps(steps: list[str]) -> None:
+    """Show what each agent did, so the user can follow the reasoning."""
+    if not steps:
+        return
+    with st.expander("How I answered", icon=":material/account_tree:"):
+        for number, step in enumerate(steps, start=1):
+            st.caption(f"{number}. {step}")
 
 
 # --- Sidebar: documents -----------------------------------------------------
@@ -162,11 +203,11 @@ with st.sidebar:
     for file in uploaded_files or []:
         data = file.getvalue()
         try:
-            documents, file_chunks = ingest_file(data, file.name)
+            documents, file_chunks, file_tables = ingest_file(data, file.name)
         except DocumentLoadError as error:
             st.error(str(error), icon=":material/error:")
             continue
-        sync_file(file.name, data, file_chunks)
+        sync_file(file.name, data, file_chunks, file_tables)
         ready_names.add(file.name)
         details.append(f"{file.name}: {len(file_chunks)} chunk(s)")
         st.markdown(
@@ -197,6 +238,7 @@ for message in st.session_state.messages:
     with st.chat_message(message["role"]):
         st.markdown(message["content"])
         show_sources(message.get("sources", []))
+        show_steps(message.get("steps", []))
 
 # Handle a new question.
 if question := st.chat_input("Ask a question about your documents"):
@@ -208,6 +250,7 @@ if question := st.chat_input("Ask a question about your documents"):
         answer = generate_answer(question)
         st.markdown(answer["content"])
         show_sources(answer["sources"])
+        show_steps(answer["steps"])
     st.session_state.messages.append(answer)
 
 # --- Sidebar: conversation controls -----------------------------------------
