@@ -34,7 +34,14 @@ def create_vector_store(embeddings: Embeddings | None = None) -> Chroma:
         client=chromadb.EphemeralClient(),
         # Measure closeness with the cosine similarity (vectors are normalized).
         collection_configuration={"hnsw": {"space": "cosine"}},
+        # Given explicitly, so LangChain does not read it from a deprecated Chroma setting.
+        relevance_score_fn=cosine_similarity,
     )
+
+
+def cosine_similarity(distance: float) -> float:
+    """Turn a Chroma cosine distance into a similarity score: 1 = same meaning."""
+    return 1.0 - distance
 
 
 def delete_vector_store(store: Chroma) -> None:
