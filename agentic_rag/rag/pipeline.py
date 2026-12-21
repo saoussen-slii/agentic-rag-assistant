@@ -70,16 +70,33 @@ def answer_question(
     """
     # 1. Retrieval
     passages = search(store, question, k=k)
+    # 2. Generation
+    return write_answer(question, passages, llm)
+
+
+def write_answer(
+    question: str,
+    passages: list[tuple[Document, float]],
+    llm: BaseChatModel | None = None,
+) -> RagAnswer:
+    """Write an answer from passages that were already retrieved.
+
+    Used by answer_question() and by the writer agent.
+
+    Returns:
+        The answer and its citations. If there is no passage, the LLM is not
+        called: there is nothing to answer from.
+    """
     if not passages:
         return RagAnswer(text=NO_ANSWER)
 
-    # 2. Generation: the prompt template feeds the LLM ("|" chains the two steps).
+    # The prompt template feeds the LLM ("|" chains the two steps).
     chain = RAG_PROMPT | (llm or get_llm())
     chunks = [chunk for chunk, _ in passages]
     response = chain.invoke({"context": format_context(chunks), "question": question.strip()})
     text = response.content.strip()
 
-    # 3. Citations
+    # Citations
     if NO_ANSWER in text:
         cited = []  # Nothing was found, so there is no source to show.
     else:
