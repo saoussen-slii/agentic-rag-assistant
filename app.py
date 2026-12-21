@@ -5,9 +5,10 @@ Run locally with:
 """
 
 import streamlit as st
+from langchain_core.documents import Document
 
-# File types accepted by the uploader (without the leading dot).
-SUPPORTED_FILE_TYPES = ["pdf", "txt", "csv", "xlsx"]
+from agentic_rag.ingestion.chunker import split_documents
+from agentic_rag.ingestion.loaders import SUPPORTED_EXTENSIONS, DocumentLoadError, load_document
 
 # Temporary answer, replaced by the RAG pipeline in a later step.
 PLACEHOLDER_ANSWER = "I am still under construction. Soon I will answer from your documents."
@@ -27,21 +28,69 @@ def clear_conversation() -> None:
     st.session_state.messages = []
 
 
+# --- Document processing ----------------------------------------------------
+
+
+@st.cache_data(max_entries=100, show_spinner="Reading document...")
+def ingest_file(data: bytes, filename: str) -> tuple[list[Document], list[Document]]:
+    """Load a file and split it into chunks.
+
+    Cached: Streamlit reruns the script on every interaction, but a file with the
+    same name and content is only processed once.
+
+    Returns:
+        The loaded documents (pages, rows...) and their chunks.
+    """
+    documents = load_document(data, filename)
+    return documents, split_documents(documents)
+
+
+def describe_parts(documents: list[Document]) -> str:
+    """Describe what a file was split into: pages, rows or a single text."""
+    count = len(documents)
+    if "page" in documents[0].metadata:
+        return f"{count} page(s)"
+    if "row" in documents[0].metadata:
+        return f"{count} row(s)"
+    return "1 text"
+
+
 # --- Sidebar: documents -----------------------------------------------------
 
 with st.sidebar:
     st.header("Documents")
     uploaded_files = st.file_uploader(
         "Upload documents",
-        type=SUPPORTED_FILE_TYPES,
+        type=SUPPORTED_EXTENSIONS,
         accept_multiple_files=True,
         help="Supported formats: PDF, TXT, CSV and Excel (.xlsx).",
     )
 
+    # All chunks of the readable files; used by the search in the next steps.
+    chunks: list[Document] = []
+    # Technical details per file, shown in the "Details" panel.
+    details: list[str] = []
+
     if uploaded_files:
-        st.caption(f"{len(uploaded_files)} file(s) uploaded:")
         for file in uploaded_files:
-            st.markdown(f":material/description: {file.name}")
+            try:
+                documents, file_chunks = ingest_file(file.getvalue(), file.name)
+            except DocumentLoadError as error:
+                st.error(str(error), icon=":material/error:")
+                continue
+            chunks.extend(file_chunks)
+            details.append(f"{file.name}: {len(file_chunks)} chunk(s)")
+            st.markdown(
+                f":material/description: **{file.name}**  \n"
+                f":green[:material/check_circle:] Ready · {describe_parts(documents)}"
+            )
+
+        if details:
+            # Hidden by default: useful for debugging and demos, not for end users.
+            with st.expander("Details", icon=":material/info:"):
+                for line in details:
+                    st.caption(line)
+                st.caption(f"Total: {len(chunks)} chunk(s) ready for search.")
     else:
         st.caption("No documents uploaded yet.")
 
