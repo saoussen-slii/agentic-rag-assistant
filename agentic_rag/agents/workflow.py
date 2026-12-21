@@ -3,12 +3,14 @@
 Each agent is a node: a function that receives the shared state and returns the
 fields it updates. Edges decide which agent runs next.
 
-Current workflow:
-    START -> planner -> retriever -> (table_tool) -> writer -> END
-                    \\-> chat ---------------------------------> END
-
-The validator is added in the next step.
+Workflow:
+    START -> planner -> retriever -> (table_tool) -> writer -> validator -> END
+               |            ^                                     |
+               |            \\------- retry with more passages -----/
+               \\-> chat ---------------------------------------------> END
 """
+
+from dataclasses import replace
 
 import pandas as pd
 from langchain_chroma import Chroma
@@ -20,6 +22,8 @@ from langgraph.graph.state import CompiledStateGraph
 from agentic_rag.agents.planner import CHAT_OVERRIDE_SCORE, CHAT_REPLY, Route, plan
 from agentic_rag.agents.state import AgentState
 from agentic_rag.agents.tools import needs_table_tool, table_statistics
+from agentic_rag.agents.validator import NUMBERS_WARNING, Verdict, unsupported_numbers, validate
+from agentic_rag.config import settings
 from agentic_rag.rag.pipeline import RagAnswer, write_answer
 from agentic_rag.store.vector_store import search
 
@@ -65,7 +69,9 @@ def build_workflow(
 
     def retriever(state: AgentState) -> AgentState:
         """Retriever agent: find the passages closest in meaning to the question."""
-        passages = search(store, state["question"])
+        # On a retry, the search is widened: twice as many passages.
+        retries = state.get("retries", 0)
+        passages = search(store, state["question"], k=settings.top_k * (1 + retries))
         return {
             "passages": passages,
             "steps": [f"Retriever: found {len(passages)} passage(s)."],
@@ -99,6 +105,21 @@ def build_workflow(
         step = f"Writer: answered from passage(s) {cited}." if cited else "Writer: no answer found."
         return {"answer": answer, "steps": [step]}
 
+    def validator(state: AgentState) -> AgentState:
+        """Validator agent: check the answer, then accept it, flag it or ask for a retry."""
+        answer, retries = state["answer"], state.get("retries", 0)
+        verdict = validate(answer, retries)
+
+        if verdict == "retry":
+            step = "Validator: nothing found, searching again with more passages."
+            return {"verdict": verdict, "retries": retries + 1, "steps": [step]}
+        if verdict == "flagged":
+            numbers = ", ".join(unsupported_numbers(answer.text, answer.passages))
+            flagged = replace(answer, text=f"{answer.text}\n\n{NUMBERS_WARNING}")
+            step = f"Validator: number(s) not found in the documents: {numbers}."
+            return {"verdict": verdict, "answer": flagged, "steps": [step]}
+        return {"verdict": verdict, "steps": ["Validator: answer checked."]}
+
     def after_planner(state: AgentState) -> Route:
         """Conditional edge: the planner's route names the next node."""
         return state["route"]
@@ -107,12 +128,17 @@ def build_workflow(
         """Conditional edge: use the table tool only when the planner asked for it."""
         return "table_tool" if state["use_tables"] else "writer"
 
+    def after_validator(state: AgentState) -> Verdict:
+        """Conditional edge: a retry goes back to the retriever, anything else ends."""
+        return state["verdict"]
+
     graph = StateGraph(AgentState)
     graph.add_node("planner", planner)
     graph.add_node("chat", chat)
     graph.add_node("retriever", retriever)
     graph.add_node("table_tool", table_tool)
     graph.add_node("writer", writer)
+    graph.add_node("validator", validator)
 
     graph.add_edge(START, "planner")
     # Conditional edges: the next node depends on a decision.
@@ -123,7 +149,10 @@ def build_workflow(
         "retriever", after_retriever, {"table_tool": "table_tool", "writer": "writer"}
     )
     graph.add_edge("table_tool", "writer")
-    graph.add_edge("writer", END)
+    graph.add_edge("writer", "validator")
+    graph.add_conditional_edges(
+        "validator", after_validator, {"retry": "retriever", "valid": END, "flagged": END}
+    )
     graph.add_edge("chat", END)
     return graph.compile()
 

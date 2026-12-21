@@ -30,6 +30,10 @@ class AgentState(TypedDict, total=False):
     # Writer: the answer and its citations.
     answer: RagAnswer
 
+    # Validator: "valid", "retry" or "flagged", and how many retries were made.
+    verdict: str
+    retries: int
+
     # Trace of the steps taken, shown to the user to explain the answer.
     # "operator.add" tells LangGraph to append each agent's steps to the list
     # instead of replacing it.
