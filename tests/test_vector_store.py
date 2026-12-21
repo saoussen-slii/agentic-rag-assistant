@@ -13,6 +13,7 @@ from langchain_core.embeddings import DeterministicFakeEmbedding
 from agentic_rag.config import settings
 from agentic_rag.store.vector_store import (
     chunk_id,
+    cosine_similarity,
     create_vector_store,
     delete_vector_store,
     index_chunks,
@@ -191,3 +192,11 @@ def test_blank_question_returns_nothing(store, query):
 
 def test_search_in_an_empty_store_returns_nothing(store):
     assert search(store, "Any question") == []
+
+
+@pytest.mark.parametrize(
+    ("distance", "score"),
+    [(0.0, 1.0), (0.25, 0.75), (1.0, 0.0), (1.6, 0.0), (2.0, 0.0)],
+)
+def test_relevance_score_stays_between_0_and_1(distance, score):
+    assert cosine_similarity(distance) == pytest.approx(score)

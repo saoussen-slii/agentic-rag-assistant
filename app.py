@@ -12,7 +12,10 @@ from langchain_core.documents import Document
 
 from agentic_rag.ingestion.chunker import split_documents
 from agentic_rag.ingestion.loaders import SUPPORTED_EXTENSIONS, DocumentLoadError, load_document
-from agentic_rag.store.vector_store import create_vector_store, index_chunks, remove_source, search
+from agentic_rag.rag.llm import get_llm
+from agentic_rag.rag.pipeline import answer_question
+from agentic_rag.rag.prompts import format_source
+from agentic_rag.store.vector_store import create_vector_store, index_chunks, remove_source
 
 st.set_page_config(page_title="Agentic RAG Assistant", page_icon=":material/description:")
 
@@ -21,6 +24,7 @@ st.set_page_config(page_title="Agentic RAG Assistant", page_icon=":material/desc
 # Streamlit reruns this whole script on every interaction, so normal variables
 # are reset each time. Values that must survive reruns live in st.session_state.
 # messages: the conversation, each message is {"role": ..., "content": text}.
+# Assistant messages also have "sources": the passages the answer was written from.
 st.session_state.setdefault("messages", [])
 # indexed_files: name -> content fingerprint of each file in the vector store.
 st.session_state.setdefault("indexed_files", {})
@@ -90,41 +94,54 @@ def describe_parts(documents: list[Document]) -> str:
     return "1 text"
 
 
-# --- Search results ---------------------------------------------------------
+# --- Answers ----------------------------------------------------------------
 
 
-def format_source(metadata: dict) -> str:
-    """Readable location of a chunk, e.g. "hr.pdf, page 3" or "sales.xlsx, sheet Q1, row 2"."""
-    parts = [metadata["source"]]
-    if "page" in metadata:
-        parts.append(f"page {metadata['page']}")
-    if "sheet" in metadata:
-        parts.append(f"sheet {metadata['sheet']}")
-    if "row" in metadata:
-        parts.append(f"row {metadata['row']}")
-    return ", ".join(parts)
+def generate_answer(question: str) -> dict:
+    """Answer a question with the RAG pipeline.
 
-
-def answer_with_passages(question: str) -> str:
-    """Temporary answer: show the most relevant passages found in the documents.
-
-    The LLM will turn these passages into a written answer in the next step.
+    Returns:
+        An assistant message: {"role", "content", "sources"}. Each source is a
+        dict with the passage number, location, text and relevance score, so the
+        message can be redrawn after a rerun.
     """
     if not st.session_state.indexed_files:
-        return "Please upload at least one document in the sidebar first."
+        return {
+            "role": "assistant",
+            "content": "Please upload at least one document in the sidebar first.",
+            "sources": [],
+        }
 
-    results = search(get_vector_store(), question)
-    if not results:
-        return "I could not find any relevant passage in your documents."
+    # The model is loaded once for the whole application (about 15 s the first time).
+    with st.spinner("Loading the language model (first question only)..."):
+        llm = get_llm()
+    with st.spinner("Searching your documents and writing the answer..."):
+        result = answer_question(get_vector_store(), question, llm=llm)
 
-    lines = ["Here are the most relevant passages from your documents:"]
-    for chunk, score in results:
-        quote = chunk.page_content.replace("\n", "\n> ")
-        lines.append(
-            f"> {quote}\n\n:material/description: *{format_source(chunk.metadata)}* "
-            f"· relevance {score:.2f}"
-        )
-    return "\n\n".join(lines)
+    sources = [
+        {
+            "number": number,
+            "location": format_source(result.passages[number - 1][0].metadata),
+            "text": result.passages[number - 1][0].page_content,
+            "score": result.passages[number - 1][1],
+        }
+        for number in result.cited
+    ]
+    return {"role": "assistant", "content": result.text, "sources": sources}
+
+
+def show_sources(sources: list[dict]) -> None:
+    """Show the passages an answer relies on, under the answer."""
+    if not sources:
+        return
+    locations = " · ".join(f"[{s['number']}] {s['location']}" for s in sources)
+    st.caption(f":material/description: Sources: {locations}")
+    # The exact passages, hidden by default: lets the user check the answer.
+    with st.expander("Show passages", icon=":material/format_quote:"):
+        for source in sources:
+            st.markdown(f"**[{source['number']}] {source['location']}**")
+            st.caption(f"Relevance {source['score']:.2f}")
+            st.text(source["text"])
 
 
 # --- Sidebar: documents -----------------------------------------------------
@@ -179,6 +196,7 @@ st.caption("Upload your documents in the sidebar, then ask questions about their
 for message in st.session_state.messages:
     with st.chat_message(message["role"]):
         st.markdown(message["content"])
+        show_sources(message.get("sources", []))
 
 # Handle a new question.
 if question := st.chat_input("Ask a question about your documents"):
@@ -187,10 +205,10 @@ if question := st.chat_input("Ask a question about your documents"):
         st.markdown(question)
 
     with st.chat_message("assistant"):
-        with st.spinner("Searching your documents..."):
-            answer = answer_with_passages(question)
-        st.markdown(answer)
-    st.session_state.messages.append({"role": "assistant", "content": answer})
+        answer = generate_answer(question)
+        st.markdown(answer["content"])
+        show_sources(answer["sources"])
+    st.session_state.messages.append(answer)
 
 # --- Sidebar: conversation controls -----------------------------------------
 
