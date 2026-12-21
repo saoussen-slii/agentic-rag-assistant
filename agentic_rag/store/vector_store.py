@@ -40,8 +40,12 @@ def create_vector_store(embeddings: Embeddings | None = None) -> Chroma:
 
 
 def cosine_similarity(distance: float) -> float:
-    """Turn a Chroma cosine distance into a similarity score: 1 = same meaning."""
-    return 1.0 - distance
+    """Turn a Chroma cosine distance into a relevance score between 0 and 1.
+
+    The cosine distance goes from 0 (same meaning) to 2 (opposite meaning), so
+    1 - distance goes from 1 to -1. Negative values mean "unrelated" and become 0.
+    """
+    return max(0.0, 1.0 - distance)
 
 
 def delete_vector_store(store: Chroma) -> None:
