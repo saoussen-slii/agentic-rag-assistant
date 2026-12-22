@@ -35,6 +35,8 @@ Example questions:
 | A policy or report (PDF, TXT) | "How many days of paid leave do employees get?" |
 | The same document | "Can they carry them over to next year?" (follow-up) |
 | A sales table (CSV, Excel) | "Which region had the highest sales?" (exact figures from pandas) |
+| The same table | "What were the sales of the West in 2023?" and "Which year had the higher sales?" |
+| A list of transactions (CSV) | "How many transactions contain tea?" (rows counted with pandas) |
 
 ## Features
 
@@ -42,12 +44,13 @@ Example questions:
 - **Answers with sources:** every fact points to the passage it comes from (file, page,
   sheet or row), and the passages can be opened under the answer.
 - **AI agents:** a rewriter completes follow-up questions, a planner decides how to
-  answer, a retriever finds the passages, a table tool computes exact statistics with
-  pandas, a writer drafts the answer and a validator checks it (and searches again when
+  answer, a retriever finds the passages, a table tool computes exact statistics and
+  counts with pandas, a writer drafts the answer and a validator checks it (and searches again when
   nothing was found).
 - **Follow-up questions:** the assistant remembers the conversation, so "And in 2023?"
   is understood from the previous question.
-- **Guardrails:** upload limits, prompt-injection detection, refusal of harmful requests,
+- **Guardrails:** upload limits, prompt-injection detection in questions and in documents,
+  refusal of harmful requests,
   a caring reply to messages about self-harm, masking of emails, phone and card numbers,
   and friendly error messages.
 - **Private by design:** the models run inside the app (no external AI API), and each
@@ -109,8 +112,8 @@ flowchart TB
     planner -- "greeting or question about the app" --> direct
     planner -- "question about the documents" --> retriever
     chroma -. "closest passages" .-> retriever
-    retriever -- "calculation needed<br/>(planner's decision)" --> table_tool
-    tables -. "exact statistics" .-> table_tool
+    retriever -- "calculation or count needed<br/>(planner's decision)" --> table_tool
+    tables -. "exact statistics and counts" .-> table_tool
     retriever -- "otherwise" --> writer
     table_tool --> writer
     writer --> validator

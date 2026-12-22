@@ -10,6 +10,7 @@ Workflow:
                            \\-> chat ---------------------------------------------> END
 """
 
+import logging
 from dataclasses import replace
 
 import pandas as pd
@@ -25,8 +26,11 @@ from agentic_rag.agents.state import AgentState
 from agentic_rag.agents.tools import needs_table_tool, table_statistics
 from agentic_rag.agents.validator import NUMBERS_WARNING, Verdict, unsupported_numbers, validate
 from agentic_rag.config import settings
+from agentic_rag.guardrails.questions import remove_injections
 from agentic_rag.rag.pipeline import RagAnswer, write_answer
 from agentic_rag.store.vector_store import search
+
+logger = logging.getLogger(__name__)
 
 
 def build_workflow(
@@ -81,10 +85,23 @@ def build_workflow(
         # On a retry, the search is widened: twice as many passages.
         retries = state.get("retries", 0)
         passages = search(store, state["question"], k=settings.top_k * (1 + retries))
-        return {
-            "passages": passages,
-            "steps": [f"Retriever: found {len(passages)} passage(s)."],
-        }
+        steps = [f"Retriever: found {len(passages)} passage(s)."]
+
+        # Guardrail: instructions hidden in a document never reach the writer.
+        cleaned, removed = [], 0
+        for chunk, score in passages:
+            text, count = remove_injections(chunk.page_content)
+            if count:
+                chunk = Document(page_content=text, metadata=chunk.metadata)
+                removed += count
+            cleaned.append((chunk, score))
+        if removed:
+            logger.warning("Removed %d instruction-like sentence(s) from passages", removed)
+            steps.append(
+                f"Guardrail: removed {removed} sentence(s) that gave instructions to the "
+                "assistant from the passages."
+            )
+        return {"passages": cleaned, "steps": steps}
 
     def table_tool(state: AgentState) -> AgentState:
         """Table tool: compute exact statistics with pandas, as extra passages.
@@ -94,7 +111,7 @@ def build_workflow(
         computed = [
             (
                 Document(
-                    page_content=table_statistics(name, table),
+                    page_content=table_statistics(name, table, state["question"]),
                     metadata={"source": name, "tool": "table statistics"},
                 ),
                 # Not a similarity score: the statistics are exact, so they rank first.
