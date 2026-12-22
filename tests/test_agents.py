@@ -19,7 +19,7 @@ from agentic_rag.agents.rewriter import (
     looks_like_follow_up,
     rewrite_question,
 )
-from agentic_rag.agents.tools import needs_table_tool, table_statistics
+from agentic_rag.agents.tools import is_label_column, needs_table_tool, table_statistics
 from agentic_rag.agents.validator import (
     MAX_RETRIES,
     NUMBERS_WARNING,
@@ -87,6 +87,29 @@ def test_table_statistics_are_exact():
 
 def test_label_columns_like_years_are_not_added_up():
     assert "Year: total" not in table_statistics("sales.csv", SALES)
+
+
+@pytest.mark.parametrize(
+    "column",
+    ["Year", "Date", "Customer ID", "customer_id", "OrderID", "Invoice number", "Order No"],
+)
+def test_label_columns_are_detected(column):
+    assert is_label_column(column)
+
+
+@pytest.mark.parametrize(
+    "column",
+    ["Sales", "Paid_amount", "Valid_units", "Width", "Number of employees", "No. of staff"],
+)
+def test_quantities_are_not_label_columns(column):
+    # "Paid", "Valid" and "Width" contain "id"; "number of" is a count.
+    assert not is_label_column(column)
+
+
+def test_quantity_containing_id_is_added_up():
+    table = pd.DataFrame({"Region": ["West", "East"], "Paid_amount": [100, 250]})
+
+    assert "Paid_amount: total 350" in table_statistics("pay.csv", table)
 
 
 def test_no_group_totals_when_each_group_has_one_row():

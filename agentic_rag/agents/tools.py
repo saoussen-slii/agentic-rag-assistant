@@ -18,7 +18,8 @@ CALCULATION_WORDS = {
 }  # fmt: skip
 
 # Numeric columns that are labels, not quantities: adding years or IDs makes no sense.
-LABEL_COLUMN = re.compile(r"year|date|id|code|number|no\b|zip|phone", re.IGNORECASE)
+# Whole words only, so "Paid", "Valid" or "Width" are not mistaken for "id".
+LABEL_WORDS = {"year", "date", "id", "code", "number", "no", "zip", "phone"}
 
 # Group totals are only computed for text columns with at most this many values
 # (e.g. a few regions), so the statistics stay short enough for the prompt.
@@ -40,6 +41,23 @@ def needs_table_tool(question: str, tables: dict[str, pd.DataFrame]) -> bool:
     return any(column in question.lower() for column in columns)
 
 
+def is_label_column(name: str) -> bool:
+    """Whether a column name is a label (a year, an ID...) rather than a quantity.
+
+    The name is split into words, also in "Customer_ID", "order-no" or "OrderID".
+    "Number of employees" is a quantity: "number" and "no" only mark a label when
+    they are not followed by "of".
+    """
+    # Split "OrderID" and "orderId" into "Order ID" and "order Id", then into words.
+    spaced = re.sub(r"(?<=[a-z])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])", " ", name)
+    words = re.findall(r"[a-z]+", spaced.lower())
+    for position, word in enumerate(words):
+        followed_by_of = words[position + 1 : position + 2] == ["of"]
+        if word in LABEL_WORDS and not (word in {"number", "no"} and followed_by_of):
+            return True
+    return False
+
+
 def table_statistics(name: str, table: pd.DataFrame) -> str:
     """Describe a table with exact statistics, as text for the LLM.
 
@@ -52,7 +70,7 @@ def table_statistics(name: str, table: pd.DataFrame) -> str:
     numeric = [
         c
         for c in table.columns
-        if pd.api.types.is_numeric_dtype(table[c]) and not LABEL_COLUMN.search(str(c))
+        if pd.api.types.is_numeric_dtype(table[c]) and not is_label_column(str(c))
     ]
     text = [c for c in table.columns if not pd.api.types.is_numeric_dtype(table[c])]
     lines = [f"Table {name}: {len(table)} rows. Columns: {', '.join(map(str, table.columns))}."]
