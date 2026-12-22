@@ -19,7 +19,12 @@ from agentic_rag.agents.rewriter import (
     looks_like_follow_up,
     rewrite_question,
 )
-from agentic_rag.agents.tools import is_label_column, needs_table_tool, table_statistics
+from agentic_rag.agents.tools import (
+    count_rows_containing,
+    is_label_column,
+    needs_table_tool,
+    table_statistics,
+)
 from agentic_rag.agents.validator import (
     MAX_RETRIES,
     NUMBERS_WARNING,
@@ -110,6 +115,63 @@ def test_quantity_containing_id_is_added_up():
     table = pd.DataFrame({"Region": ["West", "East"], "Paid_amount": [100, 250]})
 
     assert "Paid_amount: total 350" in table_statistics("pay.csv", table)
+
+
+BASKETS = pd.DataFrame(
+    {
+        "Transaction": [
+            "['tea', 'coffee']",
+            "['tea', 'milk']",
+            "['steak', 'coffee']",
+            "['Tea', 'jam']",
+            "['bread']",
+        ]
+    }
+)
+
+
+def test_rows_containing_a_word_are_counted():
+    lines = count_rows_containing("How many transactions contain 'tea'?", BASKETS)
+
+    # Whole words, any case: "Tea" counts, "steak" does not.
+    assert lines == ['Rows where Transaction contains "tea": 3 of 5.']
+
+
+def test_rows_containing_several_words_are_counted_together():
+    lines = count_rows_containing("How many baskets have both tea and coffee?", BASKETS)
+
+    assert lines == [
+        'Rows where Transaction contains "tea": 3 of 5.',
+        'Rows where Transaction contains "coffee": 2 of 5.',
+        'Rows where Transaction contains all of "tea", "coffee": 1 of 5.',
+    ]
+
+
+def test_words_found_nowhere_and_common_words_are_not_counted():
+    assert count_rows_containing("How many rows contain the word pizza?", BASKETS) == []
+
+
+def test_numeric_columns_are_not_searched_for_words():
+    assert count_rows_containing("How many rows have 2024?", SALES) == []
+
+
+def test_counts_are_added_to_the_statistics_with_the_question():
+    stats = table_statistics("baskets.csv", BASKETS, "How many baskets contain jam?")
+
+    assert 'Rows where Transaction contains "jam": 1 of 5.' in stats
+    assert "contains" not in table_statistics("baskets.csv", BASKETS)
+
+
+@pytest.mark.parametrize(
+    ("question", "expected"),
+    [
+        ("How many baskets contain tea?", True),  # "tea" is in the table
+        ("What is the number of baskets with milk?", True),
+        ("How many days off do I get?", False),  # about another document
+    ],
+)
+def test_counting_questions_use_the_table_tool_only_for_words_in_a_table(question, expected):
+    assert needs_table_tool(question, {"baskets.csv": BASKETS}) is expected
 
 
 def test_no_group_totals_when_each_group_has_one_row():

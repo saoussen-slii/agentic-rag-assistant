@@ -94,7 +94,7 @@ def build_workflow(
         computed = [
             (
                 Document(
-                    page_content=table_statistics(name, table),
+                    page_content=table_statistics(name, table, state["question"]),
                     metadata={"source": name, "tool": "table statistics"},
                 ),
                 # Not a similarity score: the statistics are exact, so they rank first.

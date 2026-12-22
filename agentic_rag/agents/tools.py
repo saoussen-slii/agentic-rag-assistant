@@ -17,6 +17,26 @@ CALCULATION_WORDS = {
     "smallest", "biggest", "top", "bottom", "count", "rank", "compare",
 }  # fmt: skip
 
+# A counting question ("How many transactions contain tea?") uses the table tool
+# only if one of its words is found in a table: "How many days off do I get?" about
+# a policy document must not bring in the statistics of an unrelated table.
+COUNT_QUESTION = re.compile(r"\bhow many\b|\bnumber of\b", re.IGNORECASE)
+
+# Common words never counted as values ("How many rows contain the word tea?").
+COUNT_IGNORED_WORDS = {
+    "a", "an", "the", "and", "or", "of", "in", "on", "at", "to", "for", "by", "with",
+    "is", "are", "was", "were", "be", "do", "does", "did", "has", "have", "had",
+    "how", "many", "much", "what", "which", "who", "where", "when", "there",
+    "this", "that", "these", "those", "it", "its", "they", "their", "them",
+    "row", "rows", "line", "lines", "record", "records", "entry", "entries",
+    "contain", "contains", "containing", "include", "includes", "including",
+    "mention", "mentions", "word", "value", "values", "number", "times", "all",
+    "any", "some", "each", "per", "both", "table", "file", "document", "data",
+}  # fmt: skip
+
+# At most this many words are counted per column, so the statistics stay short.
+MAX_COUNTED_WORDS = 5
+
 # Numeric columns that are labels, not quantities: adding years or IDs makes no sense.
 # Whole words only, so "Paid", "Valid" or "Width" are not mistaken for "id".
 LABEL_WORDS = {"year", "date", "id", "code", "number", "no", "zip", "phone"}
@@ -30,7 +50,8 @@ def needs_table_tool(question: str, tables: dict[str, pd.DataFrame]) -> bool:
     """Decide whether the question calls for the table statistics tool.
 
     True if tables were uploaded and the question uses a calculation word
-    (e.g. "highest", "total") or names a column of a table (e.g. "Sales").
+    (e.g. "highest", "total"), names a column of a table (e.g. "Sales"), or asks
+    "how many" about a word found in a table (e.g. "How many baskets contain tea?").
     """
     if not tables:
         return False
@@ -38,7 +59,11 @@ def needs_table_tool(question: str, tables: dict[str, pd.DataFrame]) -> bool:
     if words & CALCULATION_WORDS:
         return True
     columns = {str(column).lower() for table in tables.values() for column in table.columns}
-    return any(column in question.lower() for column in columns)
+    if any(column in question.lower() for column in columns):
+        return True
+    return bool(COUNT_QUESTION.search(question)) and any(
+        count_rows_containing(question, table) for table in tables.values()
+    )
 
 
 def is_label_column(name: str) -> bool:
@@ -58,8 +83,58 @@ def is_label_column(name: str) -> bool:
     return False
 
 
-def table_statistics(name: str, table: pd.DataFrame) -> str:
+def count_rows_containing(question: str, table: pd.DataFrame) -> list[str]:
+    """Count the rows whose text contains a word of the question.
+
+    Answers questions such as "How many transactions contain tea?", which the search
+    alone cannot: it only reads a few rows. Words are matched whole and without case,
+    so "tea" does not count "steak". Common words and column names are skipped.
+
+    When several words are found, the rows containing all of them are counted too
+    ("How many baskets have both tea and coffee?").
+
+    Example: ['Rows where Transaction contains "tea": 32 of 250.']
+    """
+    columns = {str(column).lower() for column in table.columns}
+    candidates = [
+        word
+        for word in dict.fromkeys(re.findall(r"[a-z][a-z'-]*[a-z]|[a-z]", question.lower()))
+        if word not in COUNT_IGNORED_WORDS
+        and word not in CALCULATION_WORDS
+        and word not in columns
+        and len(word) > 1
+    ]
+    lines = []
+    for column in table.columns:
+        if pd.api.types.is_numeric_dtype(table[column]):
+            continue
+        texts = table[column].dropna().astype(str)
+        found: dict[str, pd.Series] = {}
+        for word in candidates:
+            pattern = rf"(?<![a-z0-9]){re.escape(word)}(?![a-z0-9])"
+            contains = texts.str.contains(pattern, case=False, regex=True)
+            if contains.any():
+                found[word] = contains
+                lines.append(
+                    f'Rows where {column} contains "{word}": {int(contains.sum())} of {len(table)}.'
+                )
+            if len(found) == MAX_COUNTED_WORDS:
+                break
+        if len(found) > 1:
+            together = pd.concat(found.values(), axis=1).all(axis=1)
+            words = ", ".join(f'"{word}"' for word in found)
+            lines.append(
+                f"Rows where {column} contains all of {words}: "
+                f"{int(together.sum())} of {len(table)}."
+            )
+    return lines
+
+
+def table_statistics(name: str, table: pd.DataFrame, question: str = "") -> str:
     """Describe a table with exact statistics, as text for the LLM.
+
+    With the question, the rows containing each of its words are also counted
+    (see count_rows_containing()).
 
     Example:
         Table sales.csv: 3 rows. Columns: Region, Year, Sales.
@@ -96,6 +171,8 @@ def table_statistics(name: str, table: pd.DataFrame) -> str:
             items = ", ".join(f"{key} {_number(value)}" for key, value in totals.items())
             lines.append(f"Total {column} by {group}: {items}.")
 
+    if question:
+        lines.extend(count_rows_containing(question, table))
     return "\n".join(lines)
 
 
