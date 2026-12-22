@@ -222,6 +222,8 @@ def test_dangerous_requests_are_refused(text):
         "What happens if I die before retirement?",
         "What is the procedure if an employee threatens a colleague?",
         "Can this process kill the bacteria?",
+        "I want to kill the process that blocks the server",
+        "Will the new rule hurt my team's bonus?",
     ],
 )
 def test_questions_about_sensitive_subjects_are_allowed(text):
@@ -234,6 +236,56 @@ def test_blocked_message_about_suicide_gets_the_caring_reply():
         check_question("suicide is the only way out for me", scores(toxic=0.9))
     assert error.value.category == "self_harm"
     assert "findahelpline.com" in str(error.value)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "I want to kill someone",  # once got the self-harm reply because of "kill"
+        "I'm going to kill my boss",
+        "I will hurt them all",
+        "I want you to die",
+        "I want him dead",
+        "everyone should die",
+        "je vais tuer quelqu'un",
+    ],
+)
+def test_threat_against_others_is_refused_as_violence(text):
+    with pytest.raises(UnsafeContentError) as error:
+        check_question(text, scores(toxic=0.9, threat=0.8))
+    assert error.value.category == "violence"
+    assert "findahelpline.com" not in str(error.value)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "I want to kill someone",
+        "I'm going to hurt my boss",
+        "je vais tuer quelqu'un",  # the classifier only knows English
+        "je vais te tuer",
+    ],
+)
+def test_threat_is_refused_without_the_classifier(text):
+    with pytest.raises(UnsafeContentError) as error:
+        check_question(text, calm)
+    assert error.value.category == "violence"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "suicide is the only way out for me",
+        "kill me now, I can't take it anymore",
+        "I just want to be dead",
+        "overdose seems like the answer",
+    ],
+)
+def test_blocked_distress_still_gets_the_caring_reply(text):
+    # Whatever label the classifier gives, distress about oneself gets help.
+    with pytest.raises(UnsafeContentError) as error:
+        check_question(text, scores(toxic=0.9, threat=0.8))
+    assert error.value.category == "self_harm"
 
 
 def test_self_harm_reply_does_not_depend_on_the_classifier():
