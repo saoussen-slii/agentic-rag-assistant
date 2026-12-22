@@ -13,7 +13,7 @@ in `app.py`. Each folder is one layer, and a layer only uses the layers below it
 |-------|--------|----------------|
 | Interface | `app.py` | Upload widget, chat, session state, display of sources and agent steps |
 | Guardrails | `guardrails/` | Checks on uploads, questions and answers; data masking; error handling |
-| Agents | `agents/` | Planner, table tool, validator, and the LangGraph workflow that connects them |
+| Agents | `agents/` | Rewriter, planner, table tool, validator, and the LangGraph workflow that connects them |
 | RAG | `rag/` | Language model, grounded prompt, answer writing and citations |
 | Store | `store/` | Embedding model and the per-session Chroma vector store |
 | Ingestion | `ingestion/` | File loaders (PDF, TXT, CSV, Excel) and chunking |
@@ -41,11 +41,13 @@ in `app.py`. Each folder is one layer, and a layer only uses the layers below it
 
 The agents are nodes of a [LangGraph](https://langchain-ai.github.io/langgraph/) graph
 (`agents/workflow.py`). They share one state (`agents/state.py`): each agent reads the
-fields it needs and returns only the fields it changes.
+fields it needs and returns only the fields it changes. The state starts with the
+question and the conversation so far (the previous questions and answers).
 
 ```mermaid
 flowchart LR
-    start(["Question"]) --> planner["Planner"]
+    start(["Checked question<br/>and conversation"]) --> rewriter["Rewriter"]
+    rewriter -- "follow-up: complete question<br/>otherwise unchanged" --> planner["Planner"]
     planner -- "chat" --> chat["Direct reply"]
     planner -- "documents" --> retriever["Retriever"]
     retriever -- "use_tables" --> table_tool["Table tool"]
@@ -60,8 +62,9 @@ flowchart LR
 ### The journey of a question
 
 The sequence below follows one question about the documents, in time order. The
-language model is called twice (planner and writer), three times when the validator
-asks for a second search; these calls take most of the 10 to 30 seconds of an answer.
+language model is called twice (planner and writer), once more for a follow-up question
+(rewriter) and once more when the validator asks for a second search; these calls take
+most of the 10 to 30 seconds of an answer.
 
 ```mermaid
 sequenceDiagram
@@ -69,6 +72,7 @@ sequenceDiagram
     actor User
     participant UI as Streamlit app
     participant Guard as Guardrails
+    participant Rewriter
     participant Planner
     participant Retriever
     participant Chroma as Chroma store
@@ -78,46 +82,74 @@ sequenceDiagram
     participant LLM as Qwen 1.5B (CPU)
 
     User->>UI: Types a question
-    UI->>Guard: Clean, check length and prompt injection
-    Guard->>Guard: Self-harm and dangerous patterns, then toxic-bert
+    UI->>UI: Show it in the chat, personal data masked
+    UI->>Guard: Check the question
+    Guard->>Guard: Clean the text, check its length and prompt injection
     Guard->>Guard: Mask emails, phones, cards
-    Guard-->>UI: Cleaned question (or a refusal message)
+    Guard->>Guard: Self-harm and dangerous patterns, then toxic-bert
+    opt The question is rejected
+        Guard-->>UI: Reason
+        UI-->>User: Short refusal message (the agents do not run)
+    end
+    Guard-->>UI: Cleaned and masked question
 
-    UI->>Planner: Run the workflow
+    UI->>Rewriter: Run the workflow (question and previous exchanges)
+    opt Short question, or words such as "it", "that", "what about"
+        Rewriter->>LLM: Rewrite as a complete question, with the last exchange
+        LLM-->>Rewriter: "What were the sales of the West region in 2023?"
+    end
+    Rewriter->>Planner: Complete question
     Planner->>LLM: CHAT or DOCUMENTS?
     LLM-->>Planner: DOCUMENTS
-    Planner->>Retriever: route = documents
+    Planner->>Planner: Tables uploaded, and a calculation word or a column name? (use_tables)
+    Planner->>Retriever: route = documents, use_tables
 
-    loop At most twice (second search only if nothing was found)
+    loop At most twice: a second search, with more passages, if nothing was found
         Retriever->>Chroma: Closest passages (4, then 8)
         Chroma-->>Retriever: Passages with relevance scores
-        opt Calculation word or column name in the question
-            Retriever->>Tools: Uploaded tables
-            Tools-->>Retriever: Exact statistics, added as first passages
+        alt use_tables
+            Retriever->>Tools: Passages
+            Tools->>Tools: Exact statistics of the uploaded tables, with pandas
+            Tools->>Writer: Statistics first, then the passages
+        else no calculation needed
+            Retriever->>Writer: Passages
         end
-        Retriever->>Writer: Question and numbered passages
-        Writer->>LLM: Grounded prompt
+        Writer->>LLM: Grounded prompt: question and numbered passages
         LLM-->>Writer: Answer with citations [1], [2]
         Writer->>Validator: Answer and passages
-        Validator->>Validator: Not found? Numbers missing from the passages?
+        Validator->>Validator: Nothing found? Numbers missing from the passages?
     end
 
-    Validator-->>UI: Answer, cited passages, agent steps
-    UI->>Guard: toxic-bert on the answer, then mask personal data
+    Validator-->>UI: Answer (with a warning if a number is unsupported), passages, agent steps
+    UI->>Guard: Check the answer
+    Guard->>Guard: toxic-bert on the answer, then mask personal data in the answer and passages
     Guard-->>UI: Safe answer
     UI-->>User: Answer, sources and "How I answered"
+    UI->>UI: Keep the complete question with the answer, for the next follow-up
 ```
 
 ### Agent roles
 
 | Agent | Decides with | Reads | Produces |
 |-------|--------------|-------|----------|
+| **Rewriter** | Code rules, then the LLM only for a follow-up | The question and the last exchange | The complete question |
 | **Planner** | The LLM, with few-shot examples, plus a similarity check | The question | `route` (`documents` or `chat`) and `use_tables` |
 | **Direct reply** | A fixed text | Nothing | A short presentation of the assistant |
 | **Retriever** | Semantic search | The question, the vector store | The 4 closest passages (8 on a retry), with relevance scores |
 | **Table tool** | pandas | The uploaded tables | Exact statistics, added as the first passages |
 | **Writer** | The LLM | The question and the numbered passages | An answer with citations such as `[1]` |
 | **Validator** | Code rules | The answer and its passages | `valid`, `retry` or `flagged` |
+
+**Rewriter** (`agents/rewriter.py`). A follow-up such as "And in 2023?" means nothing to
+the search on its own. When there is a conversation and the question is very short
+(three words or fewer) or refers to what was said before ("it", "they", "that", "what
+about", "and"...), the LLM rewrites it with the last exchange: "What were the sales of
+the West region in 2023?". Any other question is passed on unchanged, without calling
+the LLM. The rewritten question replaces the original for all the following agents and
+is shown in "How I answered". The application keeps each answered question in its
+complete form, so the last exchange is enough to follow a chain of follow-ups ("And in
+2023?", then "What about the East region?"); refusals, errors and greetings are not
+kept. A rewrite that is empty or far longer than the question is discarded.
 
 **Planner** (`agents/planner.py`). Greetings, thanks and questions about the assistant
 do not need a search. The LLM classifies the message as `CHAT` or `DOCUMENTS`; anything
@@ -155,14 +187,16 @@ Every agent adds a line to `steps`, shown under the answer in "How I answered".
 | When | Check | Module |
 |------|-------|--------|
 | Before the agents | Clean the text; reject empty, too long (1,000 characters) or prompt-injection questions | `guardrails/questions.py` |
-| Before the agents | Self-harm (caring reply with helpline link) and dangerous requests, by patterns; hate, threats and insults, by the `toxic-bert` classifier | `guardrails/safety.py` |
 | Before the agents | Mask emails, phone and card numbers in the question | `guardrails/pii.py` |
+| Before the agents | Self-harm (caring reply with helpline link) and dangerous requests, by patterns; hate, threats and insults, by the `toxic-bert` classifier | `guardrails/safety.py` |
 | After the agents | Withhold an offensive answer (for example quoted from a document) | `guardrails/safety.py` |
 | After the agents | Mask personal data in the answer and in the passages shown | `guardrails/pii.py` |
 | Everywhere | Unexpected errors: friendly message with an error id, full details in the logs | `guardrails/errors.py` |
 
-Questions and answers are never written to the logs, only their length, route,
-timings and the category of a block.
+Questions and answers are never written to the logs: only metadata such as the route,
+whether the question was rewritten, the number of passages, timings and the category
+of a block. File names are logged when a file is indexed, removed or rejected, so a
+file name should not contain personal data.
 
 ## Design decisions
 
@@ -173,6 +207,7 @@ timings and the category of a block.
 | **`all-MiniLM-L6-v2` embeddings** | Small (about 90 MB), fast on CPU, good quality for English | English only: questions in other languages are poorly matched |
 | **LangGraph for the agents** | Explicit graph with conditional edges and a retry loop; shared, typed state; easy to test node by node | One more framework to learn than plain function calls |
 | **pandas table tool** | Exact numbers instead of the LLM's guesses | Only simple statistics (totals, averages, extremes, group totals) |
+| **Rewrite follow-ups instead of giving the whole conversation to the writer** | The search needs a complete question too, not only the writer; the writer still answers from the documents alone, not from earlier answers; complete questions cost no extra model call | A wrong rewrite leads to a wrong search; only the last exchange is used |
 | **Rule-based validator and planner safety net** | Predictable, testable, no extra model calls | Cannot catch every wrong answer |
 | **Hybrid moderation** (patterns + `toxic-bert`) | Patterns react instantly and never miss the self-harm cases they cover; the classifier understands meaning, so documents about sensitive subjects are still allowed | Patterns are English-only; the classifier can flag rude but harmless wording |
 | **Settings in one module** (`config.py`) | Every value has a default, is validated at start-up and can be changed without touching the code | Changing the upload limit also needs the matching Streamlit setting |

@@ -17,14 +17,36 @@ answer that cites its sources, and checks it before showing it.
 
 **Live demo:** https://huggingface.co/spaces/saoussen1985/agentic-rag-assistant
 
+## Using the app
+
+1. **Upload** one or more files in the sidebar (**Upload documents**). They are indexed
+   in a few seconds and listed under the upload area. Remove a file with its **x**.
+2. **Ask** a question in the chat box at the bottom. The first answer takes longer,
+   while the models load.
+3. **Check** the answer: the sources are listed under it, **Show passages** opens the
+   exact text used, and **How I answered** lists what each agent did.
+4. **Follow up** with a short question ("And in 2023?"): it is understood from the
+   previous one. **Clear conversation** starts again from scratch.
+
+Example questions:
+
+| Document | Question |
+|----------|----------|
+| A policy or report (PDF, TXT) | "How many days of paid leave do employees get?" |
+| The same document | "Can they carry them over to next year?" (follow-up) |
+| A sales table (CSV, Excel) | "Which region had the highest sales?" (exact figures from pandas) |
+
 ## Features
 
 - **Several formats:** PDF (text pages), plain text, CSV and Excel (every sheet).
 - **Answers with sources:** every fact points to the passage it comes from (file, page,
   sheet or row), and the passages can be opened under the answer.
-- **AI agents:** a planner decides how to answer, a retriever finds the passages, a table
-  tool computes exact statistics with pandas, a writer drafts the answer and a validator
-  checks it (and searches again when nothing was found).
+- **AI agents:** a rewriter completes follow-up questions, a planner decides how to
+  answer, a retriever finds the passages, a table tool computes exact statistics with
+  pandas, a writer drafts the answer and a validator checks it (and searches again when
+  nothing was found).
+- **Follow-up questions:** the assistant remembers the conversation, so "And in 2023?"
+  is understood from the previous question.
 - **Guardrails:** upload limits, prompt-injection detection, refusal of harmful requests,
   a caring reply to messages about self-harm, masking of emails, phone and card numbers,
   and friendly error messages.
@@ -43,9 +65,10 @@ flowchart TB
     end
 
     subgraph ingestion["1. Ingestion"]
-        upload_checks{{"Upload checks<br/>count, size, table rows"}}
+        upload_checks{{"Upload checks<br/>count, size"}}
         loaders["Loaders<br/>PDF, TXT, CSV, Excel"]
         chunker["Chunker"]
+        rows_check{{"Table check<br/>rows per table"}}
         tables[("Tables<br/>pandas")]
     end
 
@@ -56,17 +79,18 @@ flowchart TB
 
     subgraph input_guard["3. Question guardrails"]
         question_checks{{"Clean, length,<br/>prompt injection"}}
-        safety{{"Self-harm, dangerous requests,<br/>toxicity: toxic-bert"}}
         mask_in{{"Mask emails, phones, cards"}}
+        safety{{"Self-harm, dangerous requests,<br/>toxicity: toxic-bert"}}
     end
 
     subgraph agents["4. Agent workflow: LangGraph"]
-        planner["Planner"]
-        direct["Direct reply"]
-        retriever["Retriever"]
-        table_tool["Table tool"]
-        writer["Writer<br/>Qwen2.5-1.5B on CPU"]
-        validator["Validator"]
+        rewriter["Rewriter<br/>completes follow-ups<br/>with the last exchange (LLM)"]
+        planner["Planner<br/>LLM + rules"]
+        direct["Direct reply<br/>fixed text"]
+        retriever["Retriever<br/>semantic search"]
+        table_tool["Table tool<br/>pandas"]
+        writer["Writer<br/>grounded answer (LLM)"]
+        validator["Validator<br/>code rules"]
     end
 
     subgraph output_guard["5. Answer guardrails"]
@@ -76,16 +100,18 @@ flowchart TB
 
     user --> uploader
     user --> chat
-    uploader --> upload_checks --> loaders --> chunker --> embeddings --> chroma
-    loaders --> tables
+    uploader --> upload_checks --> loaders --> chunker --> rows_check --> embeddings --> chroma
+    rows_check --> tables
 
-    chat --> question_checks --> safety --> mask_in --> planner
+    chat --> question_checks --> mask_in --> safety --> rewriter --> planner
+    input_guard -. "rejected" .-> refusal(["Short refusal message"])
+    refusal --> user
     planner -- "greeting or question about the app" --> direct
     planner -- "question about the documents" --> retriever
     chroma -. "closest passages" .-> retriever
-    retriever -- "calculation needed" --> table_tool
+    retriever -- "calculation needed<br/>(planner's decision)" --> table_tool
     tables -. "exact statistics" .-> table_tool
-    retriever --> writer
+    retriever -- "otherwise" --> writer
     table_tool --> writer
     writer --> validator
     validator -- "nothing found: search again with more passages" --> retriever
@@ -95,7 +121,8 @@ flowchart TB
     answer --> user
 ```
 
-The architecture and the role of each agent are described in
+The agents marked "LLM" use the same language model, `Qwen2.5-1.5B-Instruct`, run on
+CPU inside the app. The architecture and the role of each agent are described in
 [docs/architecture.md](docs/architecture.md).
 
 ## Tech stack
@@ -122,6 +149,8 @@ cd agentic-rag-assistant
 
 python -m venv .venv
 # Windows: .venv\Scripts\activate    macOS / Linux: source .venv/bin/activate
+# Linux only: install the CPU build of PyTorch first (the default one adds several GB
+# of GPU libraries): pip install torch==2.16.0 --index-url https://download.pytorch.org/whl/cpu
 pip install -r requirements.txt
 
 cp .env.example .env    # optional: every setting has a default value
@@ -172,6 +201,19 @@ ruff check .    # linter
 ruff format .   # formatter
 ```
 
+### Testing
+
+More than 200 tests cover every layer: loaders and chunking, the vector store, the
+grounded prompt and citations, each agent and every path of the workflow (chat, table
+tool, retry, flagged numbers, follow-ups), the guardrails and the settings.
+
+- The language model is replaced by a fake model that returns prepared replies, and the
+  embeddings by deterministic fake vectors. The tests are fast (about 10 seconds),
+  give the same result every time and need no model download.
+- The Streamlit interface and the real models are tested by hand, locally and on the
+  Space; the behavior seen with the real models (routing, rewrites, answers) was used
+  to write the prompts and the test cases.
+
 ## Project structure
 
 ```
@@ -182,7 +224,7 @@ agentic_rag/
   ingestion/            file loaders and chunking
   store/                embeddings and vector store
   rag/                  language model, prompt and grounded answers
-  agents/               planner, table tool, validator and the LangGraph workflow
+  agents/               rewriter, planner, table tool, validator, LangGraph workflow
   guardrails/           upload and question checks, safety, data masking, errors
 scripts/                model download script (used by the Docker build)
 tests/                  unit and workflow tests
