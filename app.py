@@ -328,7 +328,10 @@ with st.sidebar:
 # key="page_header" (the documented way to style one element):
 # - Streamlit wraps the container in a block of its own size, so the rule goes on
 #   that wrapper (the element that directly contains the container);
-# - top: 3.75rem keeps it just below Streamlit's toolbar;
+# - top: 3.75rem keeps it just below Streamlit's toolbar (3.75rem high);
+# - the page starts 2.25rem below the toolbar, so the title would slide up by that
+#   much before sticking: the block starts 2.25rem higher (negative margin) and pads
+#   the title back down, so it stays at the same place from the first scroll;
 # - each block around the title takes the page background (inherit), in light
 #   and dark mode, so the messages scrolling under the title are hidden.
 st.html(
@@ -341,6 +344,8 @@ st.html(
         position: sticky;
         top: 3.75rem;
         z-index: 100;
+        margin-top: -2.25rem;
+        padding-top: 2.25rem;
         padding-bottom: 0.5rem;
     }
     </style>
