@@ -5,6 +5,8 @@ Run locally with:
 """
 
 import hashlib
+import logging
+import time
 
 import pandas as pd
 import streamlit as st
@@ -13,6 +15,7 @@ from langchain_core.documents import Document
 
 from agentic_rag.agents.workflow import run_workflow
 from agentic_rag.config import settings
+from agentic_rag.guardrails.errors import friendly_error
 from agentic_rag.guardrails.pii import mask_pii
 from agentic_rag.guardrails.questions import QuestionValidationError, validate_question
 from agentic_rag.guardrails.safety import (
@@ -34,9 +37,13 @@ from agentic_rag.ingestion.loaders import (
     load_document,
     load_tables,
 )
+from agentic_rag.logging_config import setup_logging
 from agentic_rag.rag.llm import get_llm
 from agentic_rag.rag.prompts import format_source
 from agentic_rag.store.vector_store import create_vector_store, index_chunks, remove_source
+
+setup_logging()
+logger = logging.getLogger("agentic_rag.app")
 
 st.set_page_config(page_title="Agentic RAG Assistant", page_icon=":material/description:")
 
@@ -99,8 +106,10 @@ def sync_file(
         return
     store = get_vector_store()
     remove_source(store, name)
+    start = time.perf_counter()
     with st.spinner(f"Indexing {name}..."):
         index_chunks(store, chunks)
+    logger.info("Indexed %s: %d chunk(s) in %.1f s", name, len(chunks), time.perf_counter() - start)
     st.session_state.indexed_files[name] = fingerprint
     st.session_state.tables[name] = tables
 
@@ -110,6 +119,7 @@ def remove_missing_files(current_names: set[str]) -> None:
     for name in list(st.session_state.indexed_files):
         if name not in current_names:
             remove_source(get_vector_store(), name)
+            logger.info("Removed %s from the search", name)
             del st.session_state.indexed_files[name]
             st.session_state.tables.pop(name, None)
 
@@ -143,6 +153,7 @@ def generate_answer(question: str) -> dict:
             "steps": [],
         }
 
+    start = time.perf_counter()
     # The model is loaded once for the whole application (about 15 s the first time).
     with st.spinner("Loading the language model (first question only)..."):
         llm = get_llm()
@@ -161,6 +172,7 @@ def generate_answer(question: str) -> dict:
     try:
         check_answer(result.text)
     except UnsafeContentError as error:
+        logger.warning("Answer withheld: %s", error.category)
         steps = [*steps, "Guardrails: answer withheld (offensive content)."]
         return {"role": "assistant", "content": str(error), "sources": [], "steps": steps}
 
@@ -179,6 +191,16 @@ def generate_answer(question: str) -> dict:
         }
         for number in result.cited
     ]
+    # Only metadata is logged, never the question or the answer (privacy).
+    logger.info(
+        "Answered in %.1f s (route=%s, passages=%d, cited=%d, retries=%d, hidden=%d)",
+        time.perf_counter() - start,
+        state.get("route"),
+        len(result.passages),
+        len(result.cited),
+        state.get("retries", 0),
+        hidden,
+    )
     return {"role": "assistant", "content": text, "sources": sources, "steps": steps}
 
 
@@ -242,10 +264,17 @@ with st.sidebar:
             documents, file_chunks, file_tables = ingest_file(data, file.name)
             # Checked before indexing, the slow step (one embedding per row).
             check_tables(file_tables)
+            sync_file(file.name, data, file_chunks, file_tables)
         except (DocumentLoadError, UploadValidationError) as error:
+            # Expected problem: the message already says what is wrong with the file.
+            logger.info("File rejected: %s", error)
             st.error(str(error), icon=":material/error:")
             continue
-        sync_file(file.name, data, file_chunks, file_tables)
+        except Exception as error:
+            # Unexpected problem (a bug, a model that cannot load...): logged in full,
+            # the user gets a short message. The other files are still processed.
+            st.error(friendly_error(error, f"reading {file.name}"), icon=":material/error:")
+            continue
         ready_names.add(file.name)
         details.append(f"{file.name}: {len(file_chunks)} chunk(s)")
         st.markdown(
@@ -300,7 +329,12 @@ if question := st.chat_input(
             answer = generate_answer(cleaned)
         except (QuestionValidationError, UnsafeContentError) as error:
             # A rejected question gets a short reply instead of an answer.
+            logger.info("Question rejected: %s", getattr(error, "category", type(error).__name__))
             answer = {"role": "assistant", "content": str(error), "sources": [], "steps": []}
+        except Exception as error:
+            # Unexpected problem: logged in full, the conversation goes on.
+            message = friendly_error(error, "answering your question")
+            answer = {"role": "assistant", "content": message, "sources": [], "steps": []}
         st.markdown(answer["content"])
         show_sources(answer["sources"])
         show_steps(answer["steps"])
