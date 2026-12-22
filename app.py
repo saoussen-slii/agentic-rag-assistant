@@ -13,7 +13,14 @@ from langchain_core.documents import Document
 
 from agentic_rag.agents.workflow import run_workflow
 from agentic_rag.config import settings
+from agentic_rag.guardrails.pii import mask_pii
 from agentic_rag.guardrails.questions import QuestionValidationError, validate_question
+from agentic_rag.guardrails.safety import (
+    UnsafeContentError,
+    check_answer,
+    check_question,
+    get_classifier,
+)
 from agentic_rag.guardrails.uploads import (
     UploadValidationError,
     check_file_count,
@@ -148,23 +155,31 @@ def generate_answer(question: str) -> dict:
     with st.spinner("The agents are planning, searching and writing the answer..."):
         state = run_workflow(get_vector_store(), question, llm=llm, tables=tables)
     result = state["answer"]
+    steps = state["steps"]
+
+    # The documents may contain offensive content that the answer repeats.
+    try:
+        check_answer(result.text)
+    except UnsafeContentError as error:
+        steps = [*steps, "Guardrails: answer withheld (offensive content)."]
+        return {"role": "assistant", "content": str(error), "sources": [], "steps": steps}
+
+    # Personal details are hidden in the answer and in the passages shown.
+    text, hidden = mask_pii(result.text)
+    if hidden:
+        steps = [*steps, f"Guardrails: hid {hidden} personal detail(s)."]
 
     sources = [
         {
             "number": number,
             "location": format_source(result.passages[number - 1][0].metadata),
-            "text": result.passages[number - 1][0].page_content,
+            "text": mask_pii(result.passages[number - 1][0].page_content)[0],
             "score": result.passages[number - 1][1],
             "computed": "tool" in result.passages[number - 1][0].metadata,
         }
         for number in result.cited
     ]
-    return {
-        "role": "assistant",
-        "content": result.text,
-        "sources": sources,
-        "steps": state["steps"],
-    }
+    return {"role": "assistant", "content": text, "sources": sources, "steps": steps}
 
 
 def show_sources(sources: list[dict]) -> None:
@@ -268,15 +283,22 @@ for message in st.session_state.messages:
 if question := st.chat_input(
     "Ask a question about your documents", max_chars=settings.max_question_chars
 ):
-    st.session_state.messages.append({"role": "user", "content": question})
+    # Personal details typed by the user are hidden too: they are not needed to search
+    # the documents, and must not be kept in the history (or, later, in the logs).
+    shown_question, _ = mask_pii(question)
+    st.session_state.messages.append({"role": "user", "content": shown_question})
     with st.chat_message("user"):
-        st.markdown(question)
+        st.markdown(shown_question)
 
     with st.chat_message("assistant"):
         try:
-            # The agents receive the cleaned question, never the raw text.
-            answer = generate_answer(validate_question(question))
-        except QuestionValidationError as error:
+            # The agents receive the cleaned and masked question, never the raw text.
+            cleaned, _ = mask_pii(validate_question(question))
+            with st.spinner("Loading the safety model (first question only)..."):
+                get_classifier()
+            check_question(cleaned)
+            answer = generate_answer(cleaned)
+        except (QuestionValidationError, UnsafeContentError) as error:
             # A rejected question gets a short reply instead of an answer.
             answer = {"role": "assistant", "content": str(error), "sources": [], "steps": []}
         st.markdown(answer["content"])

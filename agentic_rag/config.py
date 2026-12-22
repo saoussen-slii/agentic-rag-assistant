@@ -23,6 +23,7 @@ load_dotenv(PROJECT_ROOT / ".env")
 # Default values, used when a variable is missing or empty.
 DEFAULT_LLM_MODEL = "Qwen/Qwen2.5-1.5B-Instruct"
 DEFAULT_EMBEDDING_MODEL = "sentence-transformers/all-MiniLM-L6-v2"
+DEFAULT_MODERATION_MODEL = "unitary/toxic-bert"
 DEFAULT_CHUNK_SIZE = 1000
 DEFAULT_CHUNK_OVERLAP = 150
 DEFAULT_TOP_K = 4
@@ -40,6 +41,7 @@ class Settings:
     hf_token: str | None
     llm_model: str
     embedding_model: str
+    moderation_model: str
 
     # Chunking and retrieval
     chunk_size: int
@@ -81,6 +83,7 @@ def load_settings() -> Settings:
         hf_token=_get_str("HF_TOKEN"),
         llm_model=_get_str("LLM_MODEL", DEFAULT_LLM_MODEL),
         embedding_model=_get_str("EMBEDDING_MODEL", DEFAULT_EMBEDDING_MODEL),
+        moderation_model=_get_str("MODERATION_MODEL", DEFAULT_MODERATION_MODEL),
         chunk_size=_get_int("CHUNK_SIZE", DEFAULT_CHUNK_SIZE),
         chunk_overlap=_get_int("CHUNK_OVERLAP", DEFAULT_CHUNK_OVERLAP),
         top_k=_get_int("TOP_K", DEFAULT_TOP_K),
