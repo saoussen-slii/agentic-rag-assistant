@@ -18,9 +18,10 @@ from langchain_core.prompts import ChatPromptTemplate
 
 from agentic_rag.rag.llm import get_llm
 
-# Only the most recent exchanges are useful, and a short prompt keeps the small
-# model focused and fast.
-MAX_HISTORY_TURNS = 2
+# Only the last exchange is given. The application stores each question in its
+# complete (rewritten) form, so the last one already carries the earlier context;
+# with two exchanges, the small model often took the year or place from the older one.
+MAX_HISTORY_TURNS = 1
 # Long answers are cut: the beginning is enough to know what was discussed.
 MAX_ANSWER_CHARS = 300
 

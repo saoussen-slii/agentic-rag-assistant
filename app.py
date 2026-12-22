@@ -53,7 +53,8 @@ st.set_page_config(page_title="Agentic RAG Assistant", page_icon=":material/desc
 # are reset each time. Values that must survive reruns live in st.session_state.
 # messages: the conversation, each message is {"role": ..., "content": text}.
 # Assistant messages also have "sources" (the passages the answer was written from)
-# and "steps" (what each agent did).
+# and "steps" (what each agent did). Answers written from the documents also keep
+# "question": the complete question they answer, used to understand follow-ups.
 st.session_state.setdefault("messages", [])
 # indexed_files: name -> content fingerprint of each file in the vector store.
 st.session_state.setdefault("indexed_files", {})
@@ -137,6 +138,20 @@ def describe_parts(documents: list[Document]) -> str:
 # --- Answers ----------------------------------------------------------------
 
 
+def conversation_history() -> list[tuple[str, str]]:
+    """The previous (question, answer) pairs answered from the documents, oldest first.
+
+    Refusals, errors and greetings are left out: they say nothing about the
+    documents. Each question is the complete one the agents answered, so a chain
+    of follow-ups ("And in 2023?", then "And in 2022?") stays understandable.
+    """
+    return [
+        (message["question"], message["content"])
+        for message in st.session_state.messages
+        if message.get("question")
+    ]
+
+
 def generate_answer(question: str) -> dict:
     """Answer a question with the agent workflow.
 
@@ -164,7 +179,13 @@ def generate_answer(question: str) -> dict:
         for name, table in file_tables.items()
     }
     with st.spinner("The agents are planning, searching and writing the answer..."):
-        state = run_workflow(get_vector_store(), question, llm=llm, tables=tables)
+        state = run_workflow(
+            get_vector_store(),
+            question,
+            llm=llm,
+            tables=tables,
+            history=conversation_history(),
+        )
     result = state["answer"]
     steps = state["steps"]
 
@@ -193,15 +214,19 @@ def generate_answer(question: str) -> dict:
     ]
     # Only metadata is logged, never the question or the answer (privacy).
     logger.info(
-        "Answered in %.1f s (route=%s, passages=%d, cited=%d, retries=%d, hidden=%d)",
+        "Answered in %.1f s (route=%s, rewritten=%s, passages=%d, cited=%d, retries=%d, hidden=%d)",
         time.perf_counter() - start,
         state.get("route"),
+        state["question"] != question,
         len(result.passages),
         len(result.cited),
         state.get("retries", 0),
         hidden,
     )
-    return {"role": "assistant", "content": text, "sources": sources, "steps": steps}
+    answer = {"role": "assistant", "content": text, "sources": sources, "steps": steps}
+    if state.get("route") == "documents":
+        answer["question"] = state["question"]
+    return answer
 
 
 def show_sources(sources: list[dict]) -> None:
