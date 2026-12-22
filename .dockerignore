@@ -19,6 +19,7 @@ __pycache__/
 tests/
 requirements-dev.txt
 .vscode/
+docs/screenshots/
 
 # Local data
 data/

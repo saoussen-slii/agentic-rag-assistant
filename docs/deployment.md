@@ -63,7 +63,7 @@ change to the fastest, so a code change rebuilds only the last step:
 3. **Code**: the application files, then `streamlit run app.py` on port 7860.
 
 The app runs as a non-root user (id 1000), as Spaces require. Files that are not
-needed in the image (`.env`, tests, caches, the virtual environment) are listed in
+needed in the image (`.env`, tests, caches, the virtual environment, screenshots) are listed in
 [`.dockerignore`](../.dockerignore).
 
 ### 4. The Streamlit settings
