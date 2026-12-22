@@ -1,0 +1,179 @@
+# Architecture
+
+This document explains how the application is built: its layers, the role of each
+agent, how a question travels through the system, and why the main design choices
+were made. The overview diagram is in the [README](../README.md#how-it-works).
+
+## Layers
+
+The code is a single Python package, `agentic_rag/`, used by the Streamlit interface
+in `app.py`. Each folder is one layer, and a layer only uses the layers below it.
+
+| Layer | Folder | Responsibility |
+|-------|--------|----------------|
+| Interface | `app.py` | Upload widget, chat, session state, display of sources and agent steps |
+| Guardrails | `guardrails/` | Checks on uploads, questions and answers; data masking; error handling |
+| Agents | `agents/` | Planner, table tool, validator, and the LangGraph workflow that connects them |
+| RAG | `rag/` | Language model, grounded prompt, answer writing and citations |
+| Store | `store/` | Embedding model and the per-session Chroma vector store |
+| Ingestion | `ingestion/` | File loaders (PDF, TXT, CSV, Excel) and chunking |
+| Settings | `config.py`, `logging_config.py` | Every configurable value, read once from the environment; log setup |
+
+## Document ingestion
+
+1. **Upload checks** (`guardrails/uploads.py`): at most 10 files of 10 MB, and at most
+   5,000 rows per table, so indexing stays fast on a CPU.
+2. **Loading** (`ingestion/loaders.py`): each file becomes LangChain `Document` objects
+   with metadata used later for citations:
+   - PDF: one document per page with text (scanned pages have no text and are skipped);
+   - TXT: one document, read as UTF-8 or, failing that, the Windows Western encoding;
+   - CSV and Excel: one document per row, written as `Column: value | Column: value`,
+     with the sheet and row number. The tables are also kept as pandas DataFrames
+     for the table tool.
+3. **Chunking** (`ingestion/chunker.py`): texts are split into chunks of at most 1,000
+   characters with a 150-character overlap, cutting preferably between paragraphs,
+   then lines, then sentences.
+4. **Indexing** (`store/vector_store.py`): each chunk is turned into a vector by the
+   embedding model and stored in Chroma. Chunk IDs are a hash of their content, so
+   uploading the same file twice adds nothing, and removing a file removes its chunks.
+
+## Agent workflow
+
+The agents are nodes of a [LangGraph](https://langchain-ai.github.io/langgraph/) graph
+(`agents/workflow.py`). They share one state (`agents/state.py`): each agent reads the
+fields it needs and returns only the fields it changes.
+
+```mermaid
+flowchart LR
+    start(["Question"]) --> planner["Planner"]
+    planner -- "chat" --> chat["Direct reply"]
+    planner -- "documents" --> retriever["Retriever"]
+    retriever -- "use_tables" --> table_tool["Table tool"]
+    retriever -- "no tables needed" --> writer["Writer"]
+    table_tool --> writer
+    writer --> validator["Validator"]
+    validator -- "retry (once)" --> retriever
+    validator -- "valid or flagged" --> finish(["Answer"])
+    chat --> finish
+```
+
+### The journey of a question
+
+The sequence below follows one question about the documents, in time order. The
+language model is called twice (planner and writer), three times when the validator
+asks for a second search; these calls take most of the 10 to 30 seconds of an answer.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor User
+    participant UI as Streamlit app
+    participant Guard as Guardrails
+    participant Planner
+    participant Retriever
+    participant Chroma as Chroma store
+    participant Tools as Table tool
+    participant Writer
+    participant Validator
+    participant LLM as Qwen 1.5B (CPU)
+
+    User->>UI: Types a question
+    UI->>Guard: Clean, check length and prompt injection
+    Guard->>Guard: Self-harm and dangerous patterns, then toxic-bert
+    Guard->>Guard: Mask emails, phones, cards
+    Guard-->>UI: Cleaned question (or a refusal message)
+
+    UI->>Planner: Run the workflow
+    Planner->>LLM: CHAT or DOCUMENTS?
+    LLM-->>Planner: DOCUMENTS
+    Planner->>Retriever: route = documents
+
+    loop At most twice (second search only if nothing was found)
+        Retriever->>Chroma: Closest passages (4, then 8)
+        Chroma-->>Retriever: Passages with relevance scores
+        opt Calculation word or column name in the question
+            Retriever->>Tools: Uploaded tables
+            Tools-->>Retriever: Exact statistics, added as first passages
+        end
+        Retriever->>Writer: Question and numbered passages
+        Writer->>LLM: Grounded prompt
+        LLM-->>Writer: Answer with citations [1], [2]
+        Writer->>Validator: Answer and passages
+        Validator->>Validator: Not found? Numbers missing from the passages?
+    end
+
+    Validator-->>UI: Answer, cited passages, agent steps
+    UI->>Guard: toxic-bert on the answer, then mask personal data
+    Guard-->>UI: Safe answer
+    UI-->>User: Answer, sources and "How I answered"
+```
+
+### Agent roles
+
+| Agent | Decides with | Reads | Produces |
+|-------|--------------|-------|----------|
+| **Planner** | The LLM, with few-shot examples, plus a similarity check | The question | `route` (`documents` or `chat`) and `use_tables` |
+| **Direct reply** | A fixed text | Nothing | A short presentation of the assistant |
+| **Retriever** | Semantic search | The question, the vector store | The 4 closest passages (8 on a retry), with relevance scores |
+| **Table tool** | pandas | The uploaded tables | Exact statistics, added as the first passages |
+| **Writer** | The LLM | The question and the numbered passages | An answer with citations such as `[1]` |
+| **Validator** | Code rules | The answer and its passages | `valid`, `retry` or `flagged` |
+
+**Planner** (`agents/planner.py`). Greetings, thanks and questions about the assistant
+do not need a search. The LLM classifies the message as `CHAT` or `DOCUMENTS`; anything
+unclear goes to `documents`, because sending a real question to `chat` would leave the
+user without an answer. As a safety net, a `chat` message that is close to a passage
+(relevance at least 0.3) is searched anyway. The planner also sets `use_tables` when
+tables were uploaded and the question contains a calculation word (`total`, `average`,
+`highest`...) or names a column.
+
+**Retriever** (`store/vector_store.py`). Finds the chunks whose embedding is closest to
+the question's (cosine similarity, between 0 and 1).
+
+**Table tool** (`agents/tools.py`). A 1.5B-parameter model is not reliable at comparing
+or adding numbers. The tool computes, for each numeric column, the total, average,
+highest and lowest values (with the row they come from), and totals per group (for
+example sales per region). Columns that are labels, such as years or IDs, are not added
+up. The results are given to the writer as passages, so the LLM only has to read them.
+
+**Writer** (`rag/pipeline.py`, `rag/prompts.py`). The prompt tells the model to use only
+the numbered passages, to cite them, to treat them as data rather than instructions,
+and to reply with a fixed sentence when the answer is not in them. If the model forgets
+to cite, the best passage is shown as the source.
+
+**Validator** (`agents/validator.py`). Uses code rules, not the LLM, because a small
+model cannot judge its own answers reliably and rules always give the same verdict:
+- the fixed "not found" sentence: search again once with twice as many passages;
+- a number in the answer that appears in none of the passages (a common sign of
+  invented content): the answer is kept but a warning is added;
+- otherwise the answer is valid.
+
+Every agent adds a line to `steps`, shown under the answer in "How I answered".
+
+## Guardrails around the workflow
+
+| When | Check | Module |
+|------|-------|--------|
+| Before the agents | Clean the text; reject empty, too long (1,000 characters) or prompt-injection questions | `guardrails/questions.py` |
+| Before the agents | Self-harm (caring reply with helpline link) and dangerous requests, by patterns; hate, threats and insults, by the `toxic-bert` classifier | `guardrails/safety.py` |
+| Before the agents | Mask emails, phone and card numbers in the question | `guardrails/pii.py` |
+| After the agents | Withhold an offensive answer (for example quoted from a document) | `guardrails/safety.py` |
+| After the agents | Mask personal data in the answer and in the passages shown | `guardrails/pii.py` |
+| Everywhere | Unexpected errors: friendly message with an error id, full details in the logs | `guardrails/errors.py` |
+
+Questions and answers are never written to the logs, only their length, route,
+timings and the category of a block.
+
+## Design decisions
+
+| Decision | Why | Trade-off |
+|----------|-----|-----------|
+| **Local LLM** (`Qwen2.5-1.5B-Instruct` on CPU) instead of an API | No paid API credit was available (the Hugging Face Inference Providers returned "402 Payment Required"); the documents never leave the application; free to run | Answers take 10 to 30 seconds and the model is weaker at reasoning, which the table tool and the validator compensate |
+| **One in-memory Chroma collection per session** | Users never see each other's documents; nothing is written to disk, which suits the temporary disk of a Space | Documents must be uploaded again in each session |
+| **`all-MiniLM-L6-v2` embeddings** | Small (about 90 MB), fast on CPU, good quality for English | English only: questions in other languages are poorly matched |
+| **LangGraph for the agents** | Explicit graph with conditional edges and a retry loop; shared, typed state; easy to test node by node | One more framework to learn than plain function calls |
+| **pandas table tool** | Exact numbers instead of the LLM's guesses | Only simple statistics (totals, averages, extremes, group totals) |
+| **Rule-based validator and planner safety net** | Predictable, testable, no extra model calls | Cannot catch every wrong answer |
+| **Hybrid moderation** (patterns + `toxic-bert`) | Patterns react instantly and never miss the self-harm cases they cover; the classifier understands meaning, so documents about sensitive subjects are still allowed | Patterns are English-only; the classifier can flag rude but harmless wording |
+| **Settings in one module** (`config.py`) | Every value has a default, is validated at start-up and can be changed without touching the code | Changing the upload limit also needs the matching Streamlit setting |
+| **Docker on Hugging Face Spaces** | 16 GB of RAM on the free CPU hardware, enough for the three models; models are built into the image, so the app starts quickly | Building a Docker Space requires a Hugging Face PRO account |

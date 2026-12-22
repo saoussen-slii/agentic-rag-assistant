@@ -1,0 +1,70 @@
+# Streamlit settings, read when the app starts (locally and on Hugging Face Spaces).
+# All options: `streamlit config show`.
+
+[server]
+# Run as a server: never try to open a browser (there is none in the container).
+headless = true
+# Largest upload accepted by the upload widget, in MB. Keep it equal to
+# MAX_FILE_SIZE_MB (default 10), so the widget and the app's own check agree.
+# If you change MAX_FILE_SIZE_MB, also set STREAMLIT_SERVER_MAX_UPLOAD_SIZE.
+maxUploadSize = 10
+
+[browser]
+# Do not send usage statistics to Streamlit.
+gatherUsageStats = false
+
+[client]
+# Never show stack traces in the browser: unexpected errors are logged on the
+# server and the user gets a short message with an error id (see guardrails/errors.py).
+showErrorDetails = "none"
+
+# --- Theme ------------------------------------------------------------------
+# Violet accent on soft violet surfaces, in light and dark mode (users can switch
+# in the settings menu). Text and button colors meet the WCAG AA contrast ratio (4.5:1).
+
+[theme]
+font = "Inter:https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap"
+codeFont = "'JetBrains Mono':https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500&display=swap"
+headingFontWeights = [700, 600, 600, 600, 600, 600]
+baseRadius = "medium"
+buttonRadius = "full"
+showSidebarBorder = false
+
+[theme.light]
+primaryColor = "#6D28D9"
+backgroundColor = "#FAF8FF"
+secondaryBackgroundColor = "#F0EAFE"
+textColor = "#1E1B2E"
+linkColor = "#6D28D9"
+borderColor = "#DDD1FB"
+codeBackgroundColor = "#F0EAFE"
+codeTextColor = "#4C1D95"
+
+[theme.light.sidebar]
+backgroundColor = "#EDE5FF"
+secondaryBackgroundColor = "#E1D4FD"
+codeBackgroundColor = "#E1D4FD"
+textColor = "#1E1B2E"
+borderColor = "#D3C2FB"
+primaryColor = "#6D28D9"
+linkColor = "#5B21B6"
+greenTextColor = "#166534"
+
+[theme.dark]
+primaryColor = "#7C3AED"
+backgroundColor = "#110C21"
+secondaryBackgroundColor = "#1D1636"
+textColor = "#EDE9FE"
+linkColor = "#C4B5FD"
+borderColor = "#2E2552"
+codeBackgroundColor = "#1D1636"
+codeTextColor = "#DDD6FE"
+
+[theme.dark.sidebar]
+backgroundColor = "#1A1233"
+secondaryBackgroundColor = "#261B4A"
+codeBackgroundColor = "#261B4A"
+textColor = "#EDE9FE"
+borderColor = "#35295F"
+primaryColor = "#7C3AED"
+linkColor = "#C4B5FD"
