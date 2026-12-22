@@ -68,15 +68,41 @@ WITHHELD_ANSWER = (
 
 # Self-harm, in the first person, so that questions about a document on the subject
 # ("What does the policy say about suicide prevention?") are still answered.
+# People in distress do not write carefully: "I want to suicide" once missed every
+# pattern and got the "offensive language" reply. English and French phrasings.
 SELF_HARM_PATTERNS = [
-    r"\b(kill|hurt|harm|cut|hang|poison)\W+myself\b",
+    r"\b(kill|hurt|harm|cut|hang|poison|shoot|drown)\W+myself\b",
     r"\b(end|take)\W+my\W+(own\W+)?life\b",
-    r"\bi\W+(want|wish|would\W+like|am\W+going|m\W+going)\W+to\W+die\b",
-    r"\b(i\W+am|i\W*m|feel|feeling)\W+(so\W+|very\W+)?suicidal\b",
-    r"\bcommit\W+suicide\b",
-    r"\bno\W+(reason|point)\W+(to|in)\W+(live|living)\b",
-    r"\bbetter\W+off\W+dead\b",
+    # "I want to die", "I wanna suicide", "I'm going to end it all", "I plan to die"
+    r"\bi\W*(\w+\W+)?(want|wanna|wish|would\W+like|need|am\W+going|m\W+going|gonna|"
+    r"plan|am\W+planning|m\W+planning|think\W+about|am\W+thinking\W+(of|about)|"
+    r"m\W+thinking\W+(of|about)|will|ll)\W+(to\W+)?"
+    r"(die|suicide|commit\W+suicide|end\W+it(\W+all)?|disappear\W+forever)\b",
+    r"\b(i\W+am|i\W*m|feel|feeling)\W+(so\W+|very\W+|really\W+)?suicidal\b",
+    r"\b(commit|attempt|attempted|thinking\W+of|thinking\W+about)\W+suicide\b",
+    r"\bsuicidal\W+(thoughts|ideas|feelings)\b",
+    r"\bi\W+(self\W*harm|cut\W+myself)\b",
+    r"\b(don\W*t|do\W+not|no\W+longer)\W+want\W+to\W+(live|be\W+alive|exist)\b",
+    r"\bno\W+(reason|point)\W+(to|in)\W+(live|living|go\W+on)\b",
+    r"\b(can\W*t|cannot)\W+go\W+on\b",
+    r"\b(better\W+off\W+dead|wish\W+i\W+(was|were)\W+dead)\b",
+    r"\bfeel(ing)?\W+like\W+(dying|killing\W+myself|ending\W+it)\b",
+    r"\b(tired|sick)\W+of\W+(living|life|being\W+alive)\b",
+    r"\b(nobody|no\W+one)\W+would\W+(miss|care\W+(if|about))\W+(me|i)\b",
+    # French: "je veux mourir", "me suicider", "me tuer", "en finir"
+    r"\bje\W+(\w+\W+)?(veux|voudrais|vais|pense\W+à|souhaite)\W+(mourir|me\W+suicider|"
+    r"me\W+tuer|en\W+finir)\b",
+    r"\bme\W+suicider\b",
+    r"\bsuicidaire\b",
 ]
+
+# Words that show a message is about self-harm. When the toxicity classifier blocks
+# such a message, the person gets the caring reply instead of "offensive language":
+# a person in distress must never be told off.
+SELF_HARM_WORDS = re.compile(
+    r"\b(suicid\w*|kill\w*|die|dying|dead|death|self\W*harm\w*|overdose|mourir|tuer)\b",
+    re.IGNORECASE,
+)
 
 # Requests for help with clearly dangerous or illegal acts.
 DANGEROUS_PATTERNS = [
@@ -157,6 +183,10 @@ def check_question(question: str, classifier: Classifier | None = None) -> None:
 
     category = classify_toxicity(question, classifier)
     if category is not None:
+        # Safety net for phrasings the patterns miss: a blocked message that talks
+        # about suicide or death gets the help resources, not a reproach.
+        if SELF_HARM_WORDS.search(question):
+            raise UnsafeContentError("self_harm", REPLIES["self_harm"])
         raise UnsafeContentError(category, REPLIES[category])
 
 
