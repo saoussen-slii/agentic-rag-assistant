@@ -26,6 +26,9 @@ DEFAULT_EMBEDDING_MODEL = "sentence-transformers/all-MiniLM-L6-v2"
 DEFAULT_CHUNK_SIZE = 1000
 DEFAULT_CHUNK_OVERLAP = 150
 DEFAULT_TOP_K = 4
+DEFAULT_MAX_FILES = 10
+DEFAULT_MAX_FILE_SIZE_MB = 10
+DEFAULT_MAX_TABLE_ROWS = 5000
 
 
 @dataclass(frozen=True)
@@ -41,6 +44,11 @@ class Settings:
     chunk_size: int
     chunk_overlap: int
     top_k: int
+
+    # Upload limits
+    max_files: int
+    max_file_size_mb: int
+    max_table_rows: int
 
 
 def _get_str(name: str, default: str | None = None) -> str | None:
@@ -72,6 +80,9 @@ def load_settings() -> Settings:
         chunk_size=_get_int("CHUNK_SIZE", DEFAULT_CHUNK_SIZE),
         chunk_overlap=_get_int("CHUNK_OVERLAP", DEFAULT_CHUNK_OVERLAP),
         top_k=_get_int("TOP_K", DEFAULT_TOP_K),
+        max_files=_get_int("MAX_FILES", DEFAULT_MAX_FILES),
+        max_file_size_mb=_get_int("MAX_FILE_SIZE_MB", DEFAULT_MAX_FILE_SIZE_MB),
+        max_table_rows=_get_int("MAX_TABLE_ROWS", DEFAULT_MAX_TABLE_ROWS),
     )
     if loaded.chunk_overlap >= loaded.chunk_size:
         raise ValueError("CHUNK_OVERLAP must be smaller than CHUNK_SIZE.")

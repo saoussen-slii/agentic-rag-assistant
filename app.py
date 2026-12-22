@@ -12,6 +12,13 @@ from langchain_chroma import Chroma
 from langchain_core.documents import Document
 
 from agentic_rag.agents.workflow import run_workflow
+from agentic_rag.config import settings
+from agentic_rag.guardrails.uploads import (
+    UploadValidationError,
+    check_file_count,
+    check_file_size,
+    check_tables,
+)
 from agentic_rag.ingestion.chunker import split_documents
 from agentic_rag.ingestion.loaders import (
     SUPPORTED_EXTENSIONS,
@@ -193,18 +200,33 @@ with st.sidebar:
         "Upload documents",
         type=SUPPORTED_EXTENSIONS,
         accept_multiple_files=True,
-        help="Supported formats: PDF, TXT, CSV and Excel (.xlsx).",
+        help=(
+            "Supported formats: PDF, TXT, CSV and Excel (.xlsx). "
+            f"Up to {settings.max_files} files of {settings.max_file_size_mb} MB each, "
+            f"and {settings.max_table_rows:,} rows per table."
+        ),
     )
+
+    files = uploaded_files or []
+    try:
+        check_file_count(len(files))
+    except UploadValidationError as error:
+        st.warning(str(error), icon=":material/warning:")
+        files = files[: settings.max_files]
 
     # Technical details per file, shown in the "Details" panel.
     details: list[str] = []
     ready_names: set[str] = set()
 
-    for file in uploaded_files or []:
-        data = file.getvalue()
+    for file in files:
         try:
+            # Checked before reading, so a huge file is never parsed.
+            check_file_size(file.size, file.name)
+            data = file.getvalue()
             documents, file_chunks, file_tables = ingest_file(data, file.name)
-        except DocumentLoadError as error:
+            # Checked before indexing, the slow step (one embedding per row).
+            check_tables(file_tables)
+        except (DocumentLoadError, UploadValidationError) as error:
             st.error(str(error), icon=":material/error:")
             continue
         sync_file(file.name, data, file_chunks, file_tables)
