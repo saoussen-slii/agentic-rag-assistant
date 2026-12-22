@@ -12,6 +12,13 @@ from langchain_core.embeddings import DeterministicFakeEmbedding
 from langchain_core.language_models.fake_chat_models import FakeListChatModel
 
 from agentic_rag.agents.planner import CHAT_REPLY, plan
+from agentic_rag.agents.rewriter import (
+    MAX_ANSWER_CHARS,
+    clean_rewrite,
+    format_conversation,
+    looks_like_follow_up,
+    rewrite_question,
+)
 from agentic_rag.agents.tools import needs_table_tool, table_statistics
 from agentic_rag.agents.validator import (
     MAX_RETRIES,
@@ -131,6 +138,86 @@ def test_validate_verdicts():
     assert validate(RagAnswer(NO_ANSWER, PASSAGES), retries=MAX_RETRIES) == "valid"
 
 
+# --- Rewriter ---------------------------------------------------------------
+
+HISTORY = [("How many days of paid leave do employees get?", "Employees get 25 days [1].")]
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "And in 2023?",
+        "Why?",
+        "What about the East region?",
+        "Does it include public holidays?",
+        "Can they carry them over to next year?",
+        "Tell me more",
+    ],
+)
+def test_follow_up_questions_are_detected(question):
+    assert looks_like_follow_up(question, HISTORY)
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "What is the dress code?",
+        "Which region had the highest sales?",
+        "Who signed the contract with the supplier?",
+    ],
+)
+def test_complete_questions_are_not_follow_ups(question):
+    assert not looks_like_follow_up(question, HISTORY)
+
+
+def test_nothing_is_a_follow_up_without_a_conversation():
+    assert not looks_like_follow_up("And in 2023?", [])
+
+
+def test_conversation_keeps_the_last_exchange_and_cuts_long_answers():
+    history = [("Old question?", "Old answer."), ("New question?", "x" * 1000)]
+
+    conversation = format_conversation(history)
+
+    assert "Old" not in conversation
+    assert conversation.startswith("User: New question?\nAssistant: ")
+    assert conversation.endswith("...")
+    assert len(conversation) < MAX_ANSWER_CHARS + 50
+
+
+@pytest.mark.parametrize(
+    ("reply", "expected"),
+    [
+        ("Does paid leave include holidays?", "Does paid leave include holidays?"),
+        (
+            "Rewritten question: Does paid leave include holidays?",
+            "Does paid leave include holidays?",
+        ),
+        ('"Does paid leave include holidays?"', "Does paid leave include holidays?"),
+        ("Does paid leave include holidays?\nIt does not.", "Does paid leave include holidays?"),
+        ("   ", "Does it?"),  # empty: keep the question
+        ("x" * 500, "Does it?"),  # far too long: probably an answer, not a question
+    ],
+)
+def test_rewrite_is_cleaned_or_rejected(reply, expected):
+    assert clean_rewrite(reply, "Does it?") == expected
+
+
+def test_complete_question_is_kept_without_calling_the_llm():
+    # A fake model with no replies fails if it is called.
+    assert rewrite_question("What is the dress code?", HISTORY, fake_llm()) == (
+        "What is the dress code?"
+    )
+
+
+def test_follow_up_is_rewritten_by_the_llm():
+    llm = fake_llm("Does paid leave include public holidays?")
+
+    rewritten = rewrite_question("Does it include public holidays?", HISTORY, llm)
+
+    assert rewritten == "Does paid leave include public holidays?"
+
+
 # --- Workflow ---------------------------------------------------------------
 
 
@@ -188,3 +275,22 @@ def test_no_answer_is_retried_once_then_accepted(store):
     assert state["retries"] == MAX_RETRIES
     assert state["answer"].text == NO_ANSWER
     assert sum(step.startswith("Retriever") for step in state["steps"]) == 2
+
+
+def test_follow_up_is_rewritten_before_the_other_agents(store):
+    llm = fake_llm("How many days of paid leave are there?", "DOCUMENTS", "25 days [1].")
+
+    state = run_workflow(store, "And how many days?", llm, history=HISTORY)
+
+    assert state["question"] == "How many days of paid leave are there?"
+    assert state["steps"][0] == 'Rewriter: understood as "How many days of paid leave are there?".'
+    assert state["answer"].text == "25 days [1]."
+
+
+def test_complete_question_skips_the_rewriter(store):
+    state = run_workflow(
+        store, "How many days off?", fake_llm("DOCUMENTS", "25 days [1]."), history=HISTORY
+    )
+
+    assert state["question"] == "How many days off?"
+    assert state["steps"][0].startswith("Planner")
