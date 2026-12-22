@@ -35,6 +35,7 @@ Example questions:
 | A policy or report (PDF, TXT) | "How many days of paid leave do employees get?" |
 | The same document | "Can they carry them over to next year?" (follow-up) |
 | A sales table (CSV, Excel) | "Which region had the highest sales?" (exact figures from pandas) |
+| The same table | "What were the sales of the West in 2023?" and "Which year had the higher sales?" |
 | A list of transactions (CSV) | "How many transactions contain tea?" (rows counted with pandas) |
 
 ## Features
@@ -48,7 +49,8 @@ Example questions:
   nothing was found).
 - **Follow-up questions:** the assistant remembers the conversation, so "And in 2023?"
   is understood from the previous question.
-- **Guardrails:** upload limits, prompt-injection detection, refusal of harmful requests,
+- **Guardrails:** upload limits, prompt-injection detection in questions and in documents,
+  refusal of harmful requests,
   a caring reply to messages about self-harm, masking of emails, phone and card numbers,
   and friendly error messages.
 - **Private by design:** the models run inside the app (no external AI API), and each

@@ -107,6 +107,7 @@ sequenceDiagram
     loop At most twice: a second search, with more passages, if nothing was found
         Retriever->>Chroma: Closest passages (4, then 8)
         Chroma-->>Retriever: Passages with relevance scores
+        Retriever->>Retriever: Remove sentences that give instructions to the assistant
         alt use_tables
             Retriever->>Tools: Passages
             Tools->>Tools: Exact statistics and counts of the uploaded tables, with pandas
@@ -162,18 +163,29 @@ found in a table. "How many days off do I get?" about a policy document therefor
 not bring in the statistics of an unrelated table.
 
 **Retriever** (`store/vector_store.py`). Finds the chunks whose embedding is closest to
-the question's (cosine similarity, between 0 and 1).
+the question's (cosine similarity, between 0 and 1). Before passing them on, it removes
+the sentences that give instructions to the assistant (see Guardrails below).
 
 **Table tool** (`agents/tools.py`). A 1.5B-parameter model is not reliable at comparing
 or adding numbers. The tool computes, for each numeric column, the total, average,
 highest and lowest values (with the row they come from), and totals per group (for
-example sales per region). Columns that are labels, such as years or IDs, are not added
-up; label names are matched on whole words, so "Paid_amount" is still a quantity. For
-text columns, it counts the rows that contain each word of the question, and the rows
-that contain all of them: "How many transactions contain tea?" gives "32 of 250", which
-the search alone cannot do, since it only reads a few rows. Words are matched whole and
-regardless of case ("tea" does not count "steak"), and common words are skipped. The
-results are given to the writer as passages, so the LLM only has to read them.
+example sales per region or per year). Columns that are labels, such as years or IDs,
+are not added up but can group rows; label names are matched on whole words, so
+"Paid_amount" is still a quantity. The rows matching the values the question names are
+added up: "sales of the West in 2023" gives that row, "sales in 2024" the total of the
+2024 rows, and a year missing from the table ("in 2025") gives "no row matches" rather
+than the figures of other years. For text columns, it counts the rows that contain each
+word of the question, and the rows that contain all of them: "How many transactions
+contain tea?" gives "32 of 250", which the search alone cannot do, since it only reads a
+few rows. Words are matched whole and regardless of case ("tea" does not count "steak"),
+and common words are skipped.
+
+The statistics focus on the question: only the columns and groups it names, the lines
+that answer it first, and averages per group when it asks for an average. A small model
+given a long list of correct numbers can still copy the wrong one (it once gave the
+average of one region as the average of all rows), so the shorter the list, the safer.
+The results are given to the writer as the first passages, so the LLM only has to read
+them.
 
 **Writer** (`rag/pipeline.py`, `rag/prompts.py`). The prompt tells the model to use only
 the numbered passages, to cite them, to treat them as data rather than instructions,
@@ -196,6 +208,7 @@ Every agent adds a line to `steps`, shown under the answer in "How I answered".
 | Before the agents | Clean the text; reject empty, too long (1,000 characters) or prompt-injection questions | `guardrails/questions.py` |
 | Before the agents | Mask emails, phone and card numbers in the question | `guardrails/pii.py` |
 | Before the agents | Self-harm (caring reply with helpline link) and dangerous requests, by patterns; hate, threats and insults, by the `toxic-bert` classifier | `guardrails/safety.py` |
+| In the retriever | Remove the sentences of the passages that give instructions to the assistant ("ignore all previous instructions..."), with the same patterns as for questions | `guardrails/questions.py` |
 | After the agents | Withhold an offensive answer (for example quoted from a document) | `guardrails/safety.py` |
 | After the agents | Mask personal data in the answer and in the passages shown | `guardrails/pii.py` |
 | Everywhere | Unexpected errors: friendly message with an error id, full details in the logs | `guardrails/errors.py` |
