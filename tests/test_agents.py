@@ -180,6 +180,57 @@ def test_no_group_totals_when_each_group_has_one_row():
     assert "by Region" not in table_statistics("t.csv", table)
 
 
+def test_totals_are_also_grouped_by_label_columns_like_years():
+    stats = table_statistics("sales.csv", SALES, "Which year had the highest sales?")
+
+    assert "Total Sales by Year: 2024 2850, 2023 1300." in stats
+    assert "Highest total Sales by Year: 2024 (2850). Lowest: 2023 (1300)." in stats
+
+
+def test_statistics_focus_on_the_columns_the_question_names():
+    table = SALES.assign(Units=[10, 20, 30, 40])
+    stats = table_statistics("sales.csv", table, "What is the total of units by region?")
+
+    assert "Units: total 100" in stats
+    assert "Total Units by Region" in stats
+    assert "Sales: total" not in stats  # not asked: fewer numbers to choose from
+    assert "by Year" not in stats
+
+
+def test_group_averages_when_the_question_asks_for_an_average():
+    stats = table_statistics("sales.csv", SALES, "What are the average sales per region?")
+
+    assert "Average Sales by Region: West 1200, East 1125, North 700." in stats
+
+
+def test_rows_matching_the_named_values_are_added_up():
+    stats = table_statistics("sales.csv", SALES, "What were the sales in 2024?")
+
+    assert "Total Sales where Year is 2024: 2850 (3 rows)." in stats
+
+
+def test_one_matching_row_is_given_in_full():
+    stats = table_statistics("sales.csv", SALES, "What were the sales of the East in 2023?")
+
+    assert "Row where Region is East and Year is 2023: Sales: 1300." in stats
+
+
+def test_a_year_missing_from_the_table_matches_no_row():
+    # Without this, the totals of the West for other years could be given as the answer.
+    stats = table_statistics("sales.csv", SALES, "What were the sales of the West in 2025?")
+
+    assert "Rows where Region is West and Year is 2025: none, no row matches." in stats
+    assert "by Region" not in stats  # the West's total for all years would mislead
+
+
+def test_a_value_used_to_match_rows_is_not_counted_again():
+    table = pd.DataFrame({"City": ["Paris", "Lyon", "Berlin"], "Employees": [120, 250, 50]})
+    stats = table_statistics("offices.csv", table, "How many employees are in Paris?")
+
+    assert "Row where City is Paris: Employees: 120." in stats
+    assert 'contains "paris"' not in stats  # "1 of 3" would read as the answer
+
+
 @pytest.mark.parametrize(
     ("question", "expected"),
     [
