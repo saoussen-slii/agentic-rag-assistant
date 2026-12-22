@@ -322,8 +322,33 @@ with st.sidebar:
 
 # --- Main area: chat --------------------------------------------------------
 
-st.title("Agentic RAG Assistant")
-st.caption("Upload your documents in the sidebar, then ask questions about their content.")
+# The title stays at the top of the page while the conversation scrolls.
+# Streamlit has no setting for this, so a small CSS rule makes it "sticky". It
+# uses the .st-key-page_header class that Streamlit adds to the container with
+# key="page_header" (the documented way to style one element):
+# - Streamlit wraps the container in a block of its own size, so the rule goes on
+#   that wrapper (the element that directly contains the container);
+# - top: 3.75rem keeps it just below Streamlit's toolbar;
+# - each block around the title takes the page background (inherit), in light
+#   and dark mode, so the messages scrolling under the title are hidden.
+st.html(
+    """
+    <style>
+    body :has(.st-key-page_header) {
+        background-color: inherit;
+    }
+    :has(> .st-key-page_header) {
+        position: sticky;
+        top: 3.75rem;
+        z-index: 100;
+        padding-bottom: 0.5rem;
+    }
+    </style>
+    """
+)
+with st.container(key="page_header"):
+    st.title("Agentic RAG Assistant")
+    st.caption("Upload your documents in the sidebar, then ask questions about their content.")
 
 # Redraw the conversation so far.
 for message in st.session_state.messages:
