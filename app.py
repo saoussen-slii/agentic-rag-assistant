@@ -13,6 +13,7 @@ from langchain_core.documents import Document
 
 from agentic_rag.agents.workflow import run_workflow
 from agentic_rag.config import settings
+from agentic_rag.guardrails.questions import QuestionValidationError, validate_question
 from agentic_rag.guardrails.uploads import (
     UploadValidationError,
     check_file_count,
@@ -263,13 +264,21 @@ for message in st.session_state.messages:
         show_steps(message.get("steps", []))
 
 # Handle a new question.
-if question := st.chat_input("Ask a question about your documents"):
+# max_chars stops the user typing more; validate_question() checks it again on the server.
+if question := st.chat_input(
+    "Ask a question about your documents", max_chars=settings.max_question_chars
+):
     st.session_state.messages.append({"role": "user", "content": question})
     with st.chat_message("user"):
         st.markdown(question)
 
     with st.chat_message("assistant"):
-        answer = generate_answer(question)
+        try:
+            # The agents receive the cleaned question, never the raw text.
+            answer = generate_answer(validate_question(question))
+        except QuestionValidationError as error:
+            # A rejected question gets a short reply instead of an answer.
+            answer = {"role": "assistant", "content": str(error), "sources": [], "steps": []}
         st.markdown(answer["content"])
         show_sources(answer["sources"])
         show_steps(answer["steps"])

@@ -29,6 +29,7 @@ DEFAULT_TOP_K = 4
 DEFAULT_MAX_FILES = 10
 DEFAULT_MAX_FILE_SIZE_MB = 10
 DEFAULT_MAX_TABLE_ROWS = 5000
+DEFAULT_MAX_QUESTION_CHARS = 1000
 
 
 @dataclass(frozen=True)
@@ -49,6 +50,9 @@ class Settings:
     max_files: int
     max_file_size_mb: int
     max_table_rows: int
+
+    # Question limits
+    max_question_chars: int
 
 
 def _get_str(name: str, default: str | None = None) -> str | None:
@@ -83,6 +87,7 @@ def load_settings() -> Settings:
         max_files=_get_int("MAX_FILES", DEFAULT_MAX_FILES),
         max_file_size_mb=_get_int("MAX_FILE_SIZE_MB", DEFAULT_MAX_FILE_SIZE_MB),
         max_table_rows=_get_int("MAX_TABLE_ROWS", DEFAULT_MAX_TABLE_ROWS),
+        max_question_chars=_get_int("MAX_QUESTION_CHARS", DEFAULT_MAX_QUESTION_CHARS),
     )
     if loaded.chunk_overlap >= loaded.chunk_size:
         raise ValueError("CHUNK_OVERLAP must be smaller than CHUNK_SIZE.")
