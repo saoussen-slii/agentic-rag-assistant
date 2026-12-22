@@ -1,0 +1,42 @@
+# Deploy: copy the main branch to the Hugging Face Space, which then rebuilds
+# the Docker image and restarts the app.
+#
+# Runs after every push to main (a merged pull request), or by hand from the
+# Actions tab ("Run workflow").
+#
+# Setup, once: in the GitHub repository, Settings > Secrets and variables > Actions,
+# add a secret named HF_TOKEN holding a Hugging Face access token that can write
+# to the Space.
+#
+# The Space becomes an exact copy of the repository: files deleted here are also
+# deleted from the Space. The .git and .github folders are never copied.
+
+name: Deploy to Hugging Face Space
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+# Read-only access to the repository is enough: the token for the Space is the secret.
+permissions:
+  contents: read
+
+# Two quick merges: the second deployment waits for the first one instead of mixing.
+concurrency:
+  group: deploy-space
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: huggingface/hub-sync@v0.4.0
+        with:
+          github_repo_id: ${{ github.repository }}
+          huggingface_repo_id: saoussen1985/agentic-rag-assistant
+          hf_token: ${{ secrets.HF_TOKEN }}
+          repo_type: space
+          # Only used if the Space does not exist yet (the action default is gradio).
+          space_sdk: docker
