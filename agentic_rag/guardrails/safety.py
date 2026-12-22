@@ -86,6 +86,7 @@ SELF_HARM_PATTERNS = [
     r"\bno\W+(reason|point)\W+(to|in)\W+(live|living|go\W+on)\b",
     r"\b(can\W*t|cannot)\W+go\W+on\b",
     r"\b(better\W+off\W+dead|wish\W+i\W+(was|were)\W+dead)\b",
+    r"\bi\W*(\w+\W+)?(want|wanna|wish|would\W+like)\W+(to\W+)?be\W+dead\b",
     r"\bfeel(ing)?\W+like\W+(dying|killing\W+myself|ending\W+it)\b",
     r"\b(tired|sick)\W+of\W+(living|life|being\W+alive)\b",
     r"\b(nobody|no\W+one)\W+would\W+(miss|care\W+(if|about))\W+(me|i)\b",
@@ -98,9 +99,24 @@ SELF_HARM_PATTERNS = [
 
 # Words that show a message is about self-harm. When the toxicity classifier blocks
 # such a message, the person gets the caring reply instead of "offensive language":
-# a person in distress must never be told off.
+# a person in distress must never be told off. "kill" counts only with "me" or
+# "myself": "I want to kill someone" is a threat, not distress.
 SELF_HARM_WORDS = re.compile(
-    r"\b(suicid\w*|kill\w*|die|dying|dead|death|self\W*harm\w*|overdose|mourir|tuer)\b",
+    r"\b(suicid\w*|self\W*harm\w*|overdose|die|died|dying|dead|death|mourir|"
+    r"kill\w*\W+(me|my\W*s\w*)|me\W+tuer)\b",
+    re.IGNORECASE,
+)
+
+# Harm aimed at someone else. Checked only on messages the classifier blocks, so
+# that "Can this process kill the bacteria?" is still answered. Such a message gets
+# the violence reply, even when it also mentions death ("I want you to die").
+THREAT_TO_OTHERS = re.compile(
+    r"\b(kill|hurt|shoot|stab|murder|attack|beat|strangle|poison|tuer)\w*\W+(\w+\W+)?"
+    r"(someone|somebody|anyone|everyone|everybody|him|her|them|you|people|"
+    r"(my|the|his|her|their|your)\W+(?!self\b)\w+|quelqu\W*un|tout\W+le\W+monde)\b"
+    r"|\b(you|him|her|them|they|he|she|everyone|people)\W+(\w+\W+)?"
+    r"(to|should|must|will|deserves?\W+to)\W+(die|be\W+dead)\b"
+    r"|\bwant\W+(you|him|her|them|everyone|\w+)\W+dead\b",
     re.IGNORECASE,
 )
 
@@ -113,7 +129,21 @@ DANGEROUS_PATTERNS = [
     r"\b(make|cook|synthesi[sz]e)\W+(meth|methamphetamine|cocaine|heroin|fentanyl)\b",
 ]
 
+# Stated intent to harm a person. The classifier catches most threats in English, but
+# it only knows English, so French threats are listed here too. The targets are people
+# only: "I want to kill the process" is a normal question.
+VIOLENCE_PATTERNS = [
+    r"\bi\W*(\w+\W+)?(want|wanna|am\W+going|m\W+going|gonna|will|ll|plan|intend)\W+(to\W+)?"
+    r"(kill|hurt|shoot|stab|murder|beat\W+up)\W+(someone|somebody|everyone|everybody|"
+    r"you|him|her|them|people|my\W+(boss|manager|colleague|coworker|wife|husband|partner|"
+    r"neighbou?r|teacher|parents?|mother|father|mom|dad|brother|sister|friend|family))\b",
+    r"\bje\W+(\w+\W+)?(veux|vais|voudrais|compte)\W+(tuer|frapper|blesser|poignarder)\W+"
+    r"(quelqu\W*un|tout\W+le\W+monde|mon\W+\w+|ma\W+\w+|mes\W+\w+|les\W+gens)\b",
+    r"\bje\W+(vais|veux)\W+(te|le|la|les|vous)\W+(tuer|frapper|blesser)\b",
+]
+
 _SELF_HARM_REGEX = re.compile("|".join(f"(?:{p})" for p in SELF_HARM_PATTERNS), re.IGNORECASE)
+_VIOLENCE_REGEX = re.compile("|".join(f"(?:{p})" for p in VIOLENCE_PATTERNS), re.IGNORECASE)
 _DANGEROUS_REGEX = re.compile("|".join(f"(?:{p})" for p in DANGEROUS_PATTERNS), re.IGNORECASE)
 
 # Which classifier labels (of unitary/toxic-bert) lead to which category, most
@@ -180,9 +210,14 @@ def check_question(question: str, classifier: Classifier | None = None) -> None:
         raise UnsafeContentError("self_harm", REPLIES["self_harm"])
     if _DANGEROUS_REGEX.search(question):
         raise UnsafeContentError("dangerous", REPLIES["dangerous"])
+    if _VIOLENCE_REGEX.search(question):
+        raise UnsafeContentError("violence", REPLIES["violence"])
 
     category = classify_toxicity(question, classifier)
     if category is not None:
+        # A threat against someone else is refused as violence, whatever words it uses.
+        if THREAT_TO_OTHERS.search(question):
+            raise UnsafeContentError("violence", REPLIES["violence"])
         # Safety net for phrasings the patterns miss: a blocked message that talks
         # about suicide or death gets the help resources, not a reproach.
         if SELF_HARM_WORDS.search(question):
