@@ -136,4 +136,5 @@ best way to test a change to the `Dockerfile` before deploying it. The image tak
 | The Space shows a build error | A dependency or the model download failed | Read the build logs; build the image locally to reproduce |
 | The Space runs but the page never loads | The app does not listen on port 7860 | Check `app_port` in the README header and the `CMD` of the `Dockerfile` |
 | The Space restarts or stops with a memory error | A larger model was set in `LLM_MODEL`, or many sessions are open at once | Go back to the default model, or choose larger hardware |
+| Uploads fail with "Request failed with status code 403" | The browser blocks Streamlit's XSRF cookie inside the Space's iframe | Keep `enableXsrfProtection = false` in `.streamlit/config.toml` |
 | The Space settings changed after a sync | The README header was edited or removed | Restore the header at the top of `README.md` |
