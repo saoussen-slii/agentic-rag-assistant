@@ -5,6 +5,8 @@ Run locally with:
 """
 
 import hashlib
+import logging
+import time
 
 import pandas as pd
 import streamlit as st
@@ -12,6 +14,22 @@ from langchain_chroma import Chroma
 from langchain_core.documents import Document
 
 from agentic_rag.agents.workflow import run_workflow
+from agentic_rag.config import settings
+from agentic_rag.guardrails.errors import friendly_error
+from agentic_rag.guardrails.pii import mask_pii
+from agentic_rag.guardrails.questions import QuestionValidationError, validate_question
+from agentic_rag.guardrails.safety import (
+    UnsafeContentError,
+    check_answer,
+    check_question,
+    get_classifier,
+)
+from agentic_rag.guardrails.uploads import (
+    UploadValidationError,
+    check_file_count,
+    check_file_size,
+    check_tables,
+)
 from agentic_rag.ingestion.chunker import split_documents
 from agentic_rag.ingestion.loaders import (
     SUPPORTED_EXTENSIONS,
@@ -19,9 +37,13 @@ from agentic_rag.ingestion.loaders import (
     load_document,
     load_tables,
 )
+from agentic_rag.logging_config import setup_logging
 from agentic_rag.rag.llm import get_llm
 from agentic_rag.rag.prompts import format_source
 from agentic_rag.store.vector_store import create_vector_store, index_chunks, remove_source
+
+setup_logging()
+logger = logging.getLogger("agentic_rag.app")
 
 st.set_page_config(page_title="Agentic RAG Assistant", page_icon=":material/description:")
 
@@ -84,8 +106,10 @@ def sync_file(
         return
     store = get_vector_store()
     remove_source(store, name)
+    start = time.perf_counter()
     with st.spinner(f"Indexing {name}..."):
         index_chunks(store, chunks)
+    logger.info("Indexed %s: %d chunk(s) in %.1f s", name, len(chunks), time.perf_counter() - start)
     st.session_state.indexed_files[name] = fingerprint
     st.session_state.tables[name] = tables
 
@@ -95,6 +119,7 @@ def remove_missing_files(current_names: set[str]) -> None:
     for name in list(st.session_state.indexed_files):
         if name not in current_names:
             remove_source(get_vector_store(), name)
+            logger.info("Removed %s from the search", name)
             del st.session_state.indexed_files[name]
             st.session_state.tables.pop(name, None)
 
@@ -128,6 +153,7 @@ def generate_answer(question: str) -> dict:
             "steps": [],
         }
 
+    start = time.perf_counter()
     # The model is loaded once for the whole application (about 15 s the first time).
     with st.spinner("Loading the language model (first question only)..."):
         llm = get_llm()
@@ -140,23 +166,42 @@ def generate_answer(question: str) -> dict:
     with st.spinner("The agents are planning, searching and writing the answer..."):
         state = run_workflow(get_vector_store(), question, llm=llm, tables=tables)
     result = state["answer"]
+    steps = state["steps"]
+
+    # The documents may contain offensive content that the answer repeats.
+    try:
+        check_answer(result.text)
+    except UnsafeContentError as error:
+        logger.warning("Answer withheld: %s", error.category)
+        steps = [*steps, "Guardrails: answer withheld (offensive content)."]
+        return {"role": "assistant", "content": str(error), "sources": [], "steps": steps}
+
+    # Personal details are hidden in the answer and in the passages shown.
+    text, hidden = mask_pii(result.text)
+    if hidden:
+        steps = [*steps, f"Guardrails: hid {hidden} personal detail(s)."]
 
     sources = [
         {
             "number": number,
             "location": format_source(result.passages[number - 1][0].metadata),
-            "text": result.passages[number - 1][0].page_content,
+            "text": mask_pii(result.passages[number - 1][0].page_content)[0],
             "score": result.passages[number - 1][1],
             "computed": "tool" in result.passages[number - 1][0].metadata,
         }
         for number in result.cited
     ]
-    return {
-        "role": "assistant",
-        "content": result.text,
-        "sources": sources,
-        "steps": state["steps"],
-    }
+    # Only metadata is logged, never the question or the answer (privacy).
+    logger.info(
+        "Answered in %.1f s (route=%s, passages=%d, cited=%d, retries=%d, hidden=%d)",
+        time.perf_counter() - start,
+        state.get("route"),
+        len(result.passages),
+        len(result.cited),
+        state.get("retries", 0),
+        hidden,
+    )
+    return {"role": "assistant", "content": text, "sources": sources, "steps": steps}
 
 
 def show_sources(sources: list[dict]) -> None:
@@ -193,21 +238,43 @@ with st.sidebar:
         "Upload documents",
         type=SUPPORTED_EXTENSIONS,
         accept_multiple_files=True,
-        help="Supported formats: PDF, TXT, CSV and Excel (.xlsx).",
+        help=(
+            "Supported formats: PDF, TXT, CSV and Excel (.xlsx). "
+            f"Up to {settings.max_files} files of {settings.max_file_size_mb} MB each, "
+            f"and {settings.max_table_rows:,} rows per table."
+        ),
     )
+
+    files = uploaded_files or []
+    try:
+        check_file_count(len(files))
+    except UploadValidationError as error:
+        st.warning(str(error), icon=":material/warning:")
+        files = files[: settings.max_files]
 
     # Technical details per file, shown in the "Details" panel.
     details: list[str] = []
     ready_names: set[str] = set()
 
-    for file in uploaded_files or []:
-        data = file.getvalue()
+    for file in files:
         try:
+            # Checked before reading, so a huge file is never parsed.
+            check_file_size(file.size, file.name)
+            data = file.getvalue()
             documents, file_chunks, file_tables = ingest_file(data, file.name)
-        except DocumentLoadError as error:
+            # Checked before indexing, the slow step (one embedding per row).
+            check_tables(file_tables)
+            sync_file(file.name, data, file_chunks, file_tables)
+        except (DocumentLoadError, UploadValidationError) as error:
+            # Expected problem: the message already says what is wrong with the file.
+            logger.info("File rejected: %s", error)
             st.error(str(error), icon=":material/error:")
             continue
-        sync_file(file.name, data, file_chunks, file_tables)
+        except Exception as error:
+            # Unexpected problem (a bug, a model that cannot load...): logged in full,
+            # the user gets a short message. The other files are still processed.
+            st.error(friendly_error(error, f"reading {file.name}"), icon=":material/error:")
+            continue
         ready_names.add(file.name)
         details.append(f"{file.name}: {len(file_chunks)} chunk(s)")
         st.markdown(
@@ -241,13 +308,33 @@ for message in st.session_state.messages:
         show_steps(message.get("steps", []))
 
 # Handle a new question.
-if question := st.chat_input("Ask a question about your documents"):
-    st.session_state.messages.append({"role": "user", "content": question})
+# max_chars stops the user typing more; validate_question() checks it again on the server.
+if question := st.chat_input(
+    "Ask a question about your documents", max_chars=settings.max_question_chars
+):
+    # Personal details typed by the user are hidden too: they are not needed to search
+    # the documents, and must not be kept in the history (or, later, in the logs).
+    shown_question, _ = mask_pii(question)
+    st.session_state.messages.append({"role": "user", "content": shown_question})
     with st.chat_message("user"):
-        st.markdown(question)
+        st.markdown(shown_question)
 
     with st.chat_message("assistant"):
-        answer = generate_answer(question)
+        try:
+            # The agents receive the cleaned and masked question, never the raw text.
+            cleaned, _ = mask_pii(validate_question(question))
+            with st.spinner("Loading the safety model (first question only)..."):
+                get_classifier()
+            check_question(cleaned)
+            answer = generate_answer(cleaned)
+        except (QuestionValidationError, UnsafeContentError) as error:
+            # A rejected question gets a short reply instead of an answer.
+            logger.info("Question rejected: %s", getattr(error, "category", type(error).__name__))
+            answer = {"role": "assistant", "content": str(error), "sources": [], "steps": []}
+        except Exception as error:
+            # Unexpected problem: logged in full, the conversation goes on.
+            message = friendly_error(error, "answering your question")
+            answer = {"role": "assistant", "content": message, "sources": [], "steps": []}
         st.markdown(answer["content"])
         show_sources(answer["sources"])
         show_steps(answer["steps"])
