@@ -16,8 +16,10 @@ from agentic_rag.rag.pipeline import RagAnswer
 class AgentState(TypedDict, total=False):
     """Everything the agents know about the current question."""
 
-    # Input
+    # Input: the question, and the previous (question, answer) pairs, oldest first.
+    # The rewriter may replace the question with a complete one.
     question: str
+    history: list[tuple[str, str]]
 
     # Planner: "documents" (search them) or "chat" (reply directly).
     route: str

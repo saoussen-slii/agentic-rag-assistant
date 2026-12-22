@@ -4,10 +4,10 @@ Each agent is a node: a function that receives the shared state and returns the
 fields it updates. Edges decide which agent runs next.
 
 Workflow:
-    START -> planner -> retriever -> (table_tool) -> writer -> validator -> END
-               |            ^                                     |
-               |            \\------- retry with more passages -----/
-               \\-> chat ---------------------------------------------> END
+    START -> rewriter -> planner -> retriever -> (table_tool) -> writer -> validator -> END
+                           |            ^                                     |
+                           |            \\------- retry with more passages -----/
+                           \\-> chat ---------------------------------------------> END
 """
 
 from dataclasses import replace
@@ -20,6 +20,7 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.graph.state import CompiledStateGraph
 
 from agentic_rag.agents.planner import CHAT_OVERRIDE_SCORE, CHAT_REPLY, Route, plan
+from agentic_rag.agents.rewriter import rewrite_question
 from agentic_rag.agents.state import AgentState
 from agentic_rag.agents.tools import needs_table_tool, table_statistics
 from agentic_rag.agents.validator import NUMBERS_WARNING, Verdict, unsupported_numbers, validate
@@ -45,6 +46,14 @@ def build_workflow(
 
     # The agents are defined inside this function so they can use `store`, `llm`
     # and `tables`.
+
+    def rewriter(state: AgentState) -> AgentState:
+        """Rewriter agent: make a follow-up question complete, using the conversation."""
+        question = state["question"]
+        rewritten = rewrite_question(question, state.get("history", []), llm)
+        if rewritten == question:
+            return {}
+        return {"question": rewritten, "steps": [f'Rewriter: understood as "{rewritten}".']}
 
     def planner(state: AgentState) -> AgentState:
         """Planner agent: decide whether the question needs the documents and the tools."""
@@ -133,6 +142,7 @@ def build_workflow(
         return state["verdict"]
 
     graph = StateGraph(AgentState)
+    graph.add_node("rewriter", rewriter)
     graph.add_node("planner", planner)
     graph.add_node("chat", chat)
     graph.add_node("retriever", retriever)
@@ -140,7 +150,8 @@ def build_workflow(
     graph.add_node("writer", writer)
     graph.add_node("validator", validator)
 
-    graph.add_edge(START, "planner")
+    graph.add_edge(START, "rewriter")
+    graph.add_edge("rewriter", "planner")
     # Conditional edges: the next node depends on a decision.
     graph.add_conditional_edges(
         "planner", after_planner, {"documents": "retriever", "chat": "chat"}
@@ -162,6 +173,13 @@ def run_workflow(
     question: str,
     llm: BaseChatModel | None = None,
     tables: dict[str, pd.DataFrame] | None = None,
+    history: list[tuple[str, str]] | None = None,
 ) -> AgentState:
-    """Run the agents on one question and return the final state."""
-    return build_workflow(store, llm, tables).invoke({"question": question, "steps": []})
+    """Run the agents on one question and return the final state.
+
+    `history` holds the previous (question, answer) pairs, oldest first; the
+    rewriter uses it to understand follow-up questions.
+    """
+    return build_workflow(store, llm, tables).invoke(
+        {"question": question, "history": history or [], "steps": []}
+    )

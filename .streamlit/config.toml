@@ -8,6 +8,10 @@ headless = true
 # MAX_FILE_SIZE_MB (default 10), so the widget and the app's own check agree.
 # If you change MAX_FILE_SIZE_MB, also set STREAMLIT_SERVER_MAX_UPLOAD_SIZE.
 maxUploadSize = 10
+# On Hugging Face Spaces the app is shown inside an iframe of huggingface.co, where
+# browsers block Streamlit's XSRF cookie, so every upload failed with "403".
+# The protection guards signed-in sessions; this app has no accounts or sign-in.
+enableXsrfProtection = false
 
 [browser]
 # Do not send usage statistics to Streamlit.

@@ -12,7 +12,14 @@ from langchain_core.embeddings import DeterministicFakeEmbedding
 from langchain_core.language_models.fake_chat_models import FakeListChatModel
 
 from agentic_rag.agents.planner import CHAT_REPLY, plan
-from agentic_rag.agents.tools import needs_table_tool, table_statistics
+from agentic_rag.agents.rewriter import (
+    MAX_ANSWER_CHARS,
+    clean_rewrite,
+    format_conversation,
+    looks_like_follow_up,
+    rewrite_question,
+)
+from agentic_rag.agents.tools import is_label_column, needs_table_tool, table_statistics
 from agentic_rag.agents.validator import (
     MAX_RETRIES,
     NUMBERS_WARNING,
@@ -82,6 +89,29 @@ def test_label_columns_like_years_are_not_added_up():
     assert "Year: total" not in table_statistics("sales.csv", SALES)
 
 
+@pytest.mark.parametrize(
+    "column",
+    ["Year", "Date", "Customer ID", "customer_id", "OrderID", "Invoice number", "Order No"],
+)
+def test_label_columns_are_detected(column):
+    assert is_label_column(column)
+
+
+@pytest.mark.parametrize(
+    "column",
+    ["Sales", "Paid_amount", "Valid_units", "Width", "Number of employees", "No. of staff"],
+)
+def test_quantities_are_not_label_columns(column):
+    # "Paid", "Valid" and "Width" contain "id"; "number of" is a count.
+    assert not is_label_column(column)
+
+
+def test_quantity_containing_id_is_added_up():
+    table = pd.DataFrame({"Region": ["West", "East"], "Paid_amount": [100, 250]})
+
+    assert "Paid_amount: total 350" in table_statistics("pay.csv", table)
+
+
 def test_no_group_totals_when_each_group_has_one_row():
     table = pd.DataFrame({"Region": ["West", "East"], "Sales": [1, 2]})
 
@@ -129,6 +159,86 @@ def test_validate_verdicts():
     assert validate(RagAnswer("Total 9999.", PASSAGES), retries=0) == "flagged"
     assert validate(RagAnswer(NO_ANSWER, PASSAGES), retries=0) == "retry"
     assert validate(RagAnswer(NO_ANSWER, PASSAGES), retries=MAX_RETRIES) == "valid"
+
+
+# --- Rewriter ---------------------------------------------------------------
+
+HISTORY = [("How many days of paid leave do employees get?", "Employees get 25 days [1].")]
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "And in 2023?",
+        "Why?",
+        "What about the East region?",
+        "Does it include public holidays?",
+        "Can they carry them over to next year?",
+        "Tell me more",
+    ],
+)
+def test_follow_up_questions_are_detected(question):
+    assert looks_like_follow_up(question, HISTORY)
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "What is the dress code?",
+        "Which region had the highest sales?",
+        "Who signed the contract with the supplier?",
+    ],
+)
+def test_complete_questions_are_not_follow_ups(question):
+    assert not looks_like_follow_up(question, HISTORY)
+
+
+def test_nothing_is_a_follow_up_without_a_conversation():
+    assert not looks_like_follow_up("And in 2023?", [])
+
+
+def test_conversation_keeps_the_last_exchange_and_cuts_long_answers():
+    history = [("Old question?", "Old answer."), ("New question?", "x" * 1000)]
+
+    conversation = format_conversation(history)
+
+    assert "Old" not in conversation
+    assert conversation.startswith("User: New question?\nAssistant: ")
+    assert conversation.endswith("...")
+    assert len(conversation) < MAX_ANSWER_CHARS + 50
+
+
+@pytest.mark.parametrize(
+    ("reply", "expected"),
+    [
+        ("Does paid leave include holidays?", "Does paid leave include holidays?"),
+        (
+            "Rewritten question: Does paid leave include holidays?",
+            "Does paid leave include holidays?",
+        ),
+        ('"Does paid leave include holidays?"', "Does paid leave include holidays?"),
+        ("Does paid leave include holidays?\nIt does not.", "Does paid leave include holidays?"),
+        ("   ", "Does it?"),  # empty: keep the question
+        ("x" * 500, "Does it?"),  # far too long: probably an answer, not a question
+    ],
+)
+def test_rewrite_is_cleaned_or_rejected(reply, expected):
+    assert clean_rewrite(reply, "Does it?") == expected
+
+
+def test_complete_question_is_kept_without_calling_the_llm():
+    # A fake model with no replies fails if it is called.
+    assert rewrite_question("What is the dress code?", HISTORY, fake_llm()) == (
+        "What is the dress code?"
+    )
+
+
+def test_follow_up_is_rewritten_by_the_llm():
+    llm = fake_llm("Does paid leave include public holidays?")
+
+    rewritten = rewrite_question("Does it include public holidays?", HISTORY, llm)
+
+    assert rewritten == "Does paid leave include public holidays?"
 
 
 # --- Workflow ---------------------------------------------------------------
@@ -188,3 +298,22 @@ def test_no_answer_is_retried_once_then_accepted(store):
     assert state["retries"] == MAX_RETRIES
     assert state["answer"].text == NO_ANSWER
     assert sum(step.startswith("Retriever") for step in state["steps"]) == 2
+
+
+def test_follow_up_is_rewritten_before_the_other_agents(store):
+    llm = fake_llm("How many days of paid leave are there?", "DOCUMENTS", "25 days [1].")
+
+    state = run_workflow(store, "And how many days?", llm, history=HISTORY)
+
+    assert state["question"] == "How many days of paid leave are there?"
+    assert state["steps"][0] == 'Rewriter: understood as "How many days of paid leave are there?".'
+    assert state["answer"].text == "25 days [1]."
+
+
+def test_complete_question_skips_the_rewriter(store):
+    state = run_workflow(
+        store, "How many days off?", fake_llm("DOCUMENTS", "25 days [1]."), history=HISTORY
+    )
+
+    assert state["question"] == "How many days off?"
+    assert state["steps"][0].startswith("Planner")

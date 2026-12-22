@@ -8,9 +8,10 @@ Deployment is automatic: every push to the `main` branch of the GitHub repositor
 
 ```mermaid
 flowchart LR
-    pr["Pull request merged<br/>into main"] --> action["GitHub Action<br/>deploy-space.yml"]
-    action -- "copies the files" --> space["Hugging Face Space"]
-    space --> build["Docker build<br/>dependencies + models"]
+    pr["Push to main<br/>(merged pull request)"] --> action["GitHub Action<br/>deploy-space.yml"]
+    manual["Run workflow<br/>by hand"] --> action
+    action -- "copies the files<br/>(except .git, .github)" --> space["Hugging Face Space"]
+    space --> build["Docker build<br/>dependencies, models, code"]
     build --> run["Container starts<br/>streamlit on port 7860"]
     run --> users(["Users"])
 ```
@@ -20,8 +21,8 @@ flowchart LR
 | Item | Value |
 |------|-------|
 | Host | Hugging Face Spaces, Docker SDK |
-| Hardware | CPU basic: 2 vCPU, 16 GB RAM, free of charge |
-| Account | Hugging Face PRO: required to create a Docker Space on CPU hardware |
+| Hardware | CPU basic: 2 vCPU, 16 GB RAM, no hardware fee |
+| Account | Hugging Face PRO (paid monthly subscription): required to create a Docker Space, even on free hardware |
 | Port | 7860 (`app_port` in the README header) |
 | Storage | Not persistent: nothing is kept between restarts, which the app does not need |
 
@@ -65,19 +66,40 @@ The app runs as a non-root user (id 1000), as Spaces require. Files that are not
 needed in the image (`.env`, tests, caches, the virtual environment) are listed in
 [`.dockerignore`](../.dockerignore).
 
+### 4. The Streamlit settings
+
+[`.streamlit/config.toml`](../.streamlit/config.toml) is part of the image. Three of its
+settings matter for the deployment:
+
+- `headless = true`: the container has no browser to open.
+- `maxUploadSize = 10`: the upload limit of the widget, in MB, equal to `MAX_FILE_SIZE_MB`.
+- `enableXsrfProtection = false`: the Space shows the app inside an iframe of
+  huggingface.co, where browsers block Streamlit's XSRF cookie, so every upload would
+  fail with "403". This protection guards signed-in sessions, and the app has none.
+
+It also hides error details from users (`showErrorDetails = "none"`) and turns off
+Streamlit's usage statistics.
+
 ## First-time setup
 
 These steps were done once; they are only needed to deploy to a new Space.
 
 1. **Create the Space** on huggingface.co (**New Space**): SDK **Docker**, template
    **Blank**, hardware **CPU basic**, visibility **Public**.
-2. **Create an access token** (Hugging Face **Settings > Access Tokens**): type
-   **Fine-grained**, with write access to this Space only.
+2. **Create an access token** (Hugging Face **Settings > Access Tokens > Create new
+   token**): type **Fine-grained**, preset **Custom**. Under **Repositories permissions**,
+   select the Space and tick **Read contents of selected repos** and **Write
+   contents/settings of selected repos**. Leave every user and organization permission
+   unticked: the token can then only update this Space. Use a new token, not the one of
+   a local `.env` file. Copy its value at once: Hugging Face shows it only once (if it
+   is lost, use **Invalidate and refresh** to get a new value).
 3. **Add the token to GitHub**: repository **Settings > Secrets and variables > Actions
    > New repository secret**, named `HF_TOKEN`.
 4. **Point the workflow to the Space**: `huggingface_repo_id` in
    `.github/workflows/deploy-space.yml` (here `saoussen1985/agentic-rag-assistant`).
 5. **Deploy**: merge into `main`, or run the workflow by hand.
+6. **Check** that the workflow run is green in the GitHub **Actions** tab, then that
+   the Space shows **Running**, and test the app (see below).
 
 Never write the token in a file or a commit: it only lives in the GitHub secret.
 
@@ -91,6 +113,9 @@ example `LOG_LEVEL = DEBUG`; the Space restarts with the new value.
 If you change a model (`LLM_MODEL`, `EMBEDDING_MODEL`, `MODERATION_MODEL`) this way,
 the new model is not part of the image: it is downloaded when first used.
 
+If you change `MAX_FILE_SIZE_MB`, also add `STREAMLIT_SERVER_MAX_UPLOAD_SIZE` with the
+same value, so the upload widget accepts the new size.
+
 ## Monitoring
 
 - **Build and container logs**: the **Logs** button on the Space page. The app's logs
@@ -98,18 +123,30 @@ the new model is not part of the image: it is downloaded when first used.
 
   ```
   2026-12-22 13:52:00,002 INFO     agentic_rag.app: Indexed hr.txt: 1 chunk(s) in 0.2 s
-  2026-12-22 13:52:26,088 INFO     agentic_rag.app: Answered in 25.3 s (route=documents, passages=1, cited=1, retries=0, hidden=2)
+  2026-12-22 13:52:26,088 INFO     agentic_rag.app: Answered in 25.3 s (route=documents, rewritten=False, passages=1, cited=1, retries=0, hidden=2)
   ```
 
 - **Errors reported by users**: the app shows a short message with an error id, such
   as `(error id: 4bdfc3da)`. Search that id in the logs to find the full error.
 - **Deployments**: each run of the workflow is listed in the GitHub **Actions** tab.
 
+## Checking a deployment
+
+After each deployment, on the Space page (not only locally, since some problems only
+appear inside the Space's iframe):
+
+1. The status badge shows **Running**.
+2. Upload a PDF or a CSV: it is listed in the sidebar, without a "403" error.
+3. Ask a question about it: the answer shows its sources and "How I answered".
+4. Ask a follow-up ("And in 2023?"): "How I answered" shows how the rewriter
+   understood it.
+
 ## Updating and rolling back
 
 - **Update**: merge a pull request into `main`; the Space rebuilds within a few minutes.
-- **Roll back**: revert the faulty commit on GitHub (`git revert`, then push to `main`).
-  The workflow copies the previous version back to the Space.
+- **Roll back**: revert the faulty change, with the **Revert** button of its pull request
+  on GitHub, or with `git revert` and a push to `main`. The workflow copies the previous
+  version back to the Space.
 
 ## Sleep
 
@@ -136,4 +173,5 @@ best way to test a change to the `Dockerfile` before deploying it. The image tak
 | The Space shows a build error | A dependency or the model download failed | Read the build logs; build the image locally to reproduce |
 | The Space runs but the page never loads | The app does not listen on port 7860 | Check `app_port` in the README header and the `CMD` of the `Dockerfile` |
 | The Space restarts or stops with a memory error | A larger model was set in `LLM_MODEL`, or many sessions are open at once | Go back to the default model, or choose larger hardware |
+| Uploads fail with "Request failed with status code 403" | The browser blocks Streamlit's XSRF cookie inside the Space's iframe | Keep `enableXsrfProtection = false` in `.streamlit/config.toml` |
 | The Space settings changed after a sync | The README header was edited or removed | Restore the header at the top of `README.md` |

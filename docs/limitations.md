@@ -18,9 +18,12 @@ building it and how they were solved, and the improvements that would come next.
 - **Small language model.** `Qwen2.5-1.5B-Instruct` runs on CPU, so an answer takes
   10 to 30 seconds, and the model is weaker at reasoning and summarizing than large
   hosted models. Answers are limited to 512 tokens (about 380 words).
-- **No conversation memory.** Each question is answered on its own: a follow-up such as
-  "and in 2023?" does not know the previous question. The user has to ask complete
-  questions.
+- **Short conversation memory.** A follow-up question is rewritten with the last
+  exchange only. It is detected with English words ("it", "that", "what about"...) and
+  question length: a follow-up without such words is not completed, and a short
+  complete question ("Summarize the document.") goes through the rewriter for nothing,
+  which adds a few seconds. A wrong rewrite leads to a wrong search; the rewritten
+  question is shown in "How I answered" so the user can see it.
 - **The validator catches only some errors.** It detects answers that found nothing and
   numbers that appear in no passage, but not a wrong statement without numbers.
 - **The planner can misroute.** A real question classified as small talk gets the
@@ -62,7 +65,9 @@ building it and how they were solved, and the improvements that would come next.
 - **Sleep.** On free hardware the Space sleeps after a period without visitors; the
   first visit after that takes longer.
 - **Cost.** Creating a Docker Space on Hugging Face requires a PRO account.
-- **Public app.** Anyone with the link can use it; there is no sign-in.
+- **Public app.** Anyone with the link can use it; there is no sign-in. Streamlit's XSRF
+  protection is turned off so uploads work inside the Space's iframe: adding sign-in
+  later would need it back, with the app served outside an iframe.
 
 ## Challenges and solutions
 
@@ -81,6 +86,8 @@ building it and how they were solved, and the improvements that would come next.
 | **Deployment platform** | The Spaces documentation no longer lists a native Streamlit SDK, and creating Docker Spaces requires PRO; free alternatives offer too little memory | Docker on a Spaces CPU basic machine with a PRO account |
 | **Image size and start time** | The default Linux PyTorch includes several GB of GPU libraries, and downloading the models at start-up made waking up slow | CPU-only PyTorch, and the models downloaded during the Docker build |
 | **Line endings** | Files edited on Windows mixed CRLF and LF line endings | A `.gitattributes` file that stores every text file with LF |
+| **Uploads failing online** | On the Space, every upload failed with "403": the app is shown inside an iframe of huggingface.co, where browsers block Streamlit's XSRF cookie | XSRF protection turned off in `.streamlit/config.toml`, as Hugging Face recommends for Streamlit; it only protects signed-in sessions, and the app has none |
+| **Follow-up questions** | The first version answered each question on its own; with the two last exchanges as context, the small model often took the year or place from the older one | A rewriter agent completes follow-ups; the app keeps each question in its complete form, so the last exchange alone carries the context |
 | **Development environment** | The system Python (3.15) is newer than the version the dependencies were tested with; the project folder was synced by OneDrive; Docker Desktop failed to start because of a stale internal file | A Python 3.13 virtual environment, the project moved to a local folder, and the stale file deleted |
 
 ## Possible improvements
@@ -88,8 +95,6 @@ building it and how they were solved, and the improvements that would come next.
 - **Multilingual support:** a multilingual embedding model (for example
   `paraphrase-multilingual-MiniLM-L12-v2`) and multilingual guardrails.
 - **OCR** for scanned PDFs, for example with Tesseract.
-- **Conversation memory:** rewrite a follow-up question into a complete one before the
-  search, using the previous messages.
 - **A larger model** on a GPU Space, or a hosted API when budget allows, for faster
   and better answers.
 - **Streaming:** show the answer word by word while it is being written.
