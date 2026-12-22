@@ -1,0 +1,24 @@
+# Files left out of the Docker image: not needed to run the app, or secret.
+
+# Secrets: settings come from the Space variables instead.
+.env
+
+# Git and CI
+.git/
+.github/
+.gitattributes
+
+# Python environment and caches
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+
+# Development only
+tests/
+requirements-dev.txt
+.vscode/
+
+# Local data
+data/
