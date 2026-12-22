@@ -90,7 +90,7 @@ flowchart TB
         rewriter["Rewriter<br/>completes follow-ups<br/>with the last exchange (LLM)"]
         planner["Planner<br/>LLM + rules"]
         direct["Direct reply<br/>fixed text"]
-        retriever["Retriever<br/>semantic search"]
+        retriever["Retriever<br/>semantic search, removes<br/>instructions hidden in documents"]
         table_tool["Table tool<br/>pandas"]
         writer["Writer<br/>grounded answer (LLM)"]
         validator["Validator<br/>code rules"]
@@ -107,7 +107,7 @@ flowchart TB
     rows_check --> tables
 
     chat --> question_checks --> mask_in --> safety --> rewriter --> planner
-    input_guard -. "rejected" .-> refusal(["Short refusal message"])
+    input_guard -. "rejected" .-> refusal(["Short refusal, or help resources<br/>for messages about self-harm"])
     refusal --> user
     planner -- "greeting or question about the app" --> direct
     planner -- "question about the documents" --> retriever
