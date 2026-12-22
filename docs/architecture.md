@@ -89,7 +89,7 @@ sequenceDiagram
     Guard->>Guard: Self-harm and dangerous patterns, then toxic-bert
     opt The question is rejected
         Guard-->>UI: Reason
-        UI-->>User: Short refusal message (the agents do not run)
+        UI-->>User: Short refusal, or help resources for self-harm (the agents do not run)
     end
     Guard-->>UI: Cleaned and masked question
 
@@ -100,7 +100,12 @@ sequenceDiagram
     end
     Rewriter->>Planner: Complete question
     Planner->>LLM: CHAT or DOCUMENTS?
-    LLM-->>Planner: DOCUMENTS
+    LLM-->>Planner: Route
+    opt The LLM says CHAT
+        Planner->>Chroma: Closest passage
+        Chroma-->>Planner: Relevance score
+        Planner->>Planner: Score of 0.3 or more: a real question, route = documents
+    end
     Planner->>Planner: Tables uploaded, and a calculation word, a column name, or "how many" about a word in a table? (use_tables)
     Planner->>Retriever: route = documents, use_tables
 
@@ -110,7 +115,7 @@ sequenceDiagram
         Retriever->>Retriever: Remove sentences that give instructions to the assistant
         alt use_tables
             Retriever->>Tools: Passages
-            Tools->>Tools: Exact statistics and counts of the uploaded tables, with pandas
+            Tools->>Tools: Exact statistics, totals for the values named, and counts, with pandas
             Tools->>Writer: Statistics first, then the passages
         else no calculation needed
             Retriever->>Writer: Passages
