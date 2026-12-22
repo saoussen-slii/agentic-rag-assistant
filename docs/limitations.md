@@ -39,10 +39,13 @@ building it and how they were solved, and the improvements that would come next.
   PowerPoint files are not supported.
 - **Size limits:** 10 files, 10 MB per file, 5,000 rows per table and 1,000 characters
   per question (all configurable).
-- **Table statistics are simple.** The table tool computes totals, averages, extremes
-  and totals per group. It runs when the question contains a calculation word or a
-  column name, and does not handle filters ("sales in 2024 only") or joins between
-  tables.
+- **Table statistics are simple.** The table tool computes totals, averages, extremes,
+  totals per group, and counts of the rows containing words of the question. It does
+  not handle filters on numbers ("sales in 2024 only", "orders above 100"), negations
+  ("baskets without tea"), plurals ("teas" does not count "tea"), or joins between
+  tables. Other questions over a whole table are answered from the few retrieved rows
+  only, so a count or a total may be wrong; the validator warns when the numbers are in
+  no passage.
 
 ### Guardrails
 
@@ -75,6 +78,7 @@ building it and how they were solved, and the improvements that would come next.
 |-----------|---------------|----------|
 | **No API credit** | The Hugging Face Inference Providers API returned "402 Payment Required": hosted models could not be used | Run the language model locally with transformers, on CPU |
 | **Small model and numbers** | Qwen 1.5B compared numbers badly: it once named East as the region with the highest sales when it was West | A pandas table tool computes the statistics exactly and gives them to the writer |
+| **Counting rows** | On the Space, "How many transactions contain tea?" was answered "one" for a CSV with 32 such rows: the search only gives the writer 4 of the 250 rows, and the table tool only handled numeric columns | The table tool counts the rows containing each word of the question, with pandas, and only runs for such questions when the word is found in a table |
 | **Routing** | Without examples, the planner sent 4 real questions out of 7 to small talk | Few-shot examples in the planner prompt, unclear cases sent to the documents, and a similarity safety net |
 | **Missing citations** | The model sometimes answered without citing a passage | The best passage is shown as the source when no citation is found |
 | **Hallucinated numbers** | The model could write a number that is in no document | The validator compares the answer's numbers with the passages and warns the user |

@@ -101,7 +101,7 @@ sequenceDiagram
     Rewriter->>Planner: Complete question
     Planner->>LLM: CHAT or DOCUMENTS?
     LLM-->>Planner: DOCUMENTS
-    Planner->>Planner: Tables uploaded, and a calculation word or a column name? (use_tables)
+    Planner->>Planner: Tables uploaded, and a calculation word, a column name, or "how many" about a word in a table? (use_tables)
     Planner->>Retriever: route = documents, use_tables
 
     loop At most twice: a second search, with more passages, if nothing was found
@@ -109,7 +109,7 @@ sequenceDiagram
         Chroma-->>Retriever: Passages with relevance scores
         alt use_tables
             Retriever->>Tools: Passages
-            Tools->>Tools: Exact statistics of the uploaded tables, with pandas
+            Tools->>Tools: Exact statistics and counts of the uploaded tables, with pandas
             Tools->>Writer: Statistics first, then the passages
         else no calculation needed
             Retriever->>Writer: Passages
@@ -136,7 +136,7 @@ sequenceDiagram
 | **Planner** | The LLM, with few-shot examples, plus a similarity check | The question | `route` (`documents` or `chat`) and `use_tables` |
 | **Direct reply** | A fixed text | Nothing | A short presentation of the assistant |
 | **Retriever** | Semantic search | The question, the vector store | The 4 closest passages (8 on a retry), with relevance scores |
-| **Table tool** | pandas | The uploaded tables | Exact statistics, added as the first passages |
+| **Table tool** | pandas | The uploaded tables and the question | Exact statistics and counts, added as the first passages |
 | **Writer** | The LLM | The question and the numbered passages | An answer with citations such as `[1]` |
 | **Validator** | Code rules | The answer and its passages | `valid`, `retry` or `flagged` |
 
@@ -157,7 +157,9 @@ unclear goes to `documents`, because sending a real question to `chat` would lea
 user without an answer. As a safety net, a `chat` message that is close to a passage
 (relevance at least 0.3) is searched anyway. The planner also sets `use_tables` when
 tables were uploaded and the question contains a calculation word (`total`, `average`,
-`highest`...) or names a column.
+`highest`...), names a column, or asks "how many" / "number of" about a word that is
+found in a table. "How many days off do I get?" about a policy document therefore does
+not bring in the statistics of an unrelated table.
 
 **Retriever** (`store/vector_store.py`). Finds the chunks whose embedding is closest to
 the question's (cosine similarity, between 0 and 1).
@@ -166,7 +168,12 @@ the question's (cosine similarity, between 0 and 1).
 or adding numbers. The tool computes, for each numeric column, the total, average,
 highest and lowest values (with the row they come from), and totals per group (for
 example sales per region). Columns that are labels, such as years or IDs, are not added
-up. The results are given to the writer as passages, so the LLM only has to read them.
+up; label names are matched on whole words, so "Paid_amount" is still a quantity. For
+text columns, it counts the rows that contain each word of the question, and the rows
+that contain all of them: "How many transactions contain tea?" gives "32 of 250", which
+the search alone cannot do, since it only reads a few rows. Words are matched whole and
+regardless of case ("tea" does not count "steak"), and common words are skipped. The
+results are given to the writer as passages, so the LLM only has to read them.
 
 **Writer** (`rag/pipeline.py`, `rag/prompts.py`). The prompt tells the model to use only
 the numbered passages, to cite them, to treat them as data rather than instructions,
@@ -206,7 +213,7 @@ file name should not contain personal data.
 | **One in-memory Chroma collection per session** | Users never see each other's documents; nothing is written to disk, which suits the temporary disk of a Space | Documents must be uploaded again in each session |
 | **`all-MiniLM-L6-v2` embeddings** | Small (about 90 MB), fast on CPU, good quality for English | English only: questions in other languages are poorly matched |
 | **LangGraph for the agents** | Explicit graph with conditional edges and a retry loop; shared, typed state; easy to test node by node | One more framework to learn than plain function calls |
-| **pandas table tool** | Exact numbers instead of the LLM's guesses | Only simple statistics (totals, averages, extremes, group totals) |
+| **pandas table tool** | Exact numbers instead of the LLM's guesses, and counts over every row, which a search limited to a few passages cannot give | Only simple statistics (totals, averages, extremes, group totals, word counts) |
 | **Rewrite follow-ups instead of giving the whole conversation to the writer** | The search needs a complete question too, not only the writer; the writer still answers from the documents alone, not from earlier answers; complete questions cost no extra model call | A wrong rewrite leads to a wrong search; only the last exchange is used |
 | **Rule-based validator and planner safety net** | Predictable, testable, no extra model calls | Cannot catch every wrong answer |
 | **Hybrid moderation** (patterns + `toxic-bert`) | Patterns react instantly and never miss the self-harm cases they cover; the classifier understands meaning, so documents about sensitive subjects are still allowed | Patterns are English-only; the classifier can flag rude but harmless wording |
